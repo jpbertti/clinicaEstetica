@@ -6,6 +6,7 @@ import 'package:app_clinica_estetica/features/admin/data/repositories/report_rep
 import 'package:app_clinica_estetica/features/admin/data/repositories/supabase_report_repository.dart';
 
 import 'package:app_clinica_estetica/core/theme/app_colors.dart';
+import 'package:app_clinica_estetica/core/widgets/states/states.dart';
 
 
 class AdminRelatoriosPage extends StatefulWidget {
@@ -83,6 +84,7 @@ class _AdminRelatoriosPageState extends State<AdminRelatoriosPage> {
   late DateTimeRange _range;
 
   bool _isLoading = true;
+  Object? _loadError;
   FinancialReport? _financial;
   PatientReport? _patients;
   OperationalReport? _operational;
@@ -95,7 +97,10 @@ class _AdminRelatoriosPageState extends State<AdminRelatoriosPage> {
   }
 
   Future<void> _loadSummary() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final results = await Future.wait([
         _repo.getFinancialReport(_range),
@@ -109,6 +114,7 @@ class _AdminRelatoriosPageState extends State<AdminRelatoriosPage> {
       _statement = results[3] as FinancialStatement;
     } catch (e) {
       debugPrint('Erro ao carregar sumário: $e');
+      if (mounted) setState(() => _loadError = e);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -124,8 +130,10 @@ class _AdminRelatoriosPageState extends State<AdminRelatoriosPage> {
 
     return Scaffold(
       backgroundColor: bgColor,
-      body: _isLoading 
-        ? const Center(child: CircularProgressIndicator())
+      body: _loadError != null
+        ? ErrorState(error: _loadError!, onRetry: _loadSummary)
+        : _isLoading
+        ? const LoadingState()
         : RefreshIndicator(
             onRefresh: _loadSummary,
             child: SingleChildScrollView(

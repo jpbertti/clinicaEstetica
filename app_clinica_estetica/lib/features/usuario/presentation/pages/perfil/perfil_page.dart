@@ -1,4 +1,5 @@
 import 'package:app_clinica_estetica/core/theme/app_colors.dart';
+import 'package:app_clinica_estetica/core/theme/app_button_styles.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -142,12 +143,10 @@ class _PerfilPageState extends State<PerfilPage> {
               Expanded(
                 child: TextButton(
                   onPressed: () => Navigator.pop(context),
+                  style: AppButtonStyles.cancelButtonStyle(),
                   child: Text(
                     'Cancelar',
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: AppColors.accent,
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: AppButtonStyles.cancelTextStyle(),
                   ),
                 ),
               ),

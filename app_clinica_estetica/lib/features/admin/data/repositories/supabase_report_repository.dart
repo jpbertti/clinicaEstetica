@@ -5,171 +5,262 @@ import 'package:intl/intl.dart';
 import 'package:app_clinica_estetica/features/admin/data/models/report_models.dart';
 import 'package:app_clinica_estetica/features/admin/data/repositories/report_repository.dart';
 
+/// Agregado financeiro central usado por TODOS os relatórios.
+///
+/// Critério único de "receita reconhecida":
+///   - agendamento com `status = 'concluido'` E `pago = true`
+///     filtrado por **`data_pagamento`** (data efetiva no caixa, não data
+///     do atendimento — agendamento de amanhã pago hoje cai no relatório
+///     de hoje)
+///   - pacote contratado com `status != 'cancelado'`, filtrado por `criado_em`
+///   - venda de produto, filtrada por `criado_em` (produto é vendido no ato)
+///
+/// Quando `professionalId != null` o agregado representa a **comissão**
+/// do profissional, não a receita bruta — `revenue`/`revenueByDay`/
+/// `revenueByService`/etc passam a somar `valor_comissao` em vez de
+/// `valor_total`. Comissão é **bruta** (% × valor cheio, sem desconto
+/// de taxa de cartão).
+///
+/// Todas as somas usam `valor_comissao` persistido em banco (que agora é
+/// mantido coerente pela trigger `fn_recalcular_comissao_agendamento`).
+class _FinancialAggregate {
+  double revenue = 0;
+  double originalRevenue = 0;
+  double discounts = 0;
+  double taxes = 0;
+  double commissions = 0;
+  int appointmentsCount = 0;
+
+  final Map<String, double> revenueByDay = {};
+  final Map<String, double> revenueByProfessional = {};
+  final Map<String, double> revenueByService = {};
+  final Map<String, double> revenueByPaymentMethod = {};
+  final Map<String, double> revenueByConvenio = {};
+}
+
+/// Acumulador mutável usado em getCommissionsReport. Convertido em
+/// `ProfessionalCommission` (imutável) ao final.
+class _CommissionAcc {
+  final String id;
+  final String name;
+  final double percentageDefault;
+  double totalRevenue = 0;
+  double commissionBase = 0;
+  double commissionAmount = 0;
+  double commissionAmountBruta = 0;
+  int appointmentsCount = 0;
+  int productsCount = 0;
+
+  _CommissionAcc({
+    required this.id,
+    required this.name,
+    required this.percentageDefault,
+  });
+
+  ProfessionalCommission toReport() => ProfessionalCommission(
+        professionalId: id,
+        professionalName: name,
+        totalRevenue: totalRevenue,
+        commissionBase: commissionBase,
+        commissionAmount: commissionAmount,
+        commissionAmountBruta: commissionAmountBruta,
+        percentage: percentageDefault,
+        appointmentsCount: appointmentsCount,
+        productsCount: productsCount,
+      );
+}
+
 class SupabaseReportRepository implements IReportRepository {
   final _supabase = Supabase.instance.client;
+
+  /// Lê agendamentos + pacotes + produtos e devolve o agregado consolidado.
+  /// Único ponto que decide o que conta como "receita" e como "comissão".
+  Future<_FinancialAggregate> _aggregateFinancials(
+    DateTimeRange range, {
+    String? professionalId,
+  }) async {
+    final agg = _FinancialAggregate();
+    // Quando view do profissional, breakdowns somam comissão; admin soma gross.
+    final bool isProfView = professionalId != null;
+
+    // 1. Agendamentos: status='concluido' AND pago=true
+    //    Filtro por data_pagamento (data efetiva de entrada no caixa).
+    var queryAppts = _supabase
+        .from('agendamentos')
+        .select(
+          'valor_total, valor_original, desconto_valor, '
+          'data_hora, data_pagamento, status, pago, forma_pagamento, parcelas, '
+          'valor_comissao, convenio_nome, '
+          'profissional:perfis!profissional_id(nome_completo), '
+          'servicos:servicos!servico_id(nome)',
+        )
+        .eq('status', 'concluido')
+        .eq('pago', true)
+        .gte('data_pagamento', range.start.toUtc().toIso8601String())
+        .lte('data_pagamento', range.end.toUtc().toIso8601String());
+
+    if (professionalId != null) {
+      queryAppts = queryAppts.eq('profissional_id', professionalId);
+    }
+    final apptsData = (await queryAppts as List?) ?? [];
+
+    for (final row in apptsData) {
+      if (row is! Map<String, dynamic>) continue;
+      final val = (row['valor_total'] as num?)?.toDouble() ?? 0;
+      final original = (row['valor_original'] as num?)?.toDouble() ?? val;
+      final desc = (row['desconto_valor'] as num?)?.toDouble() ?? 0;
+      final comm = (row['valor_comissao'] as num?)?.toDouble() ?? 0;
+      final method = row['forma_pagamento'] as String?;
+      final parcelas = (row['parcelas'] as num?)?.toInt() ?? 1;
+      final tax = _calculateTaxes(val, method, parcelas);
+
+      // Valor que vai pra todos os breakdowns: prof vê comissão, admin vê gross.
+      final breakdownVal = isProfView ? comm : val;
+
+      agg.revenue += breakdownVal;
+      agg.originalRevenue += isProfView ? comm : original;
+      agg.discounts += desc;
+      agg.taxes += tax;
+      agg.commissions += comm;
+      agg.appointmentsCount++;
+
+      // Day key: data_pagamento (quando o dinheiro entrou).
+      final dataPgStr = row['data_pagamento'] as String?;
+      final date = dataPgStr != null
+          ? DateTime.parse(dataPgStr).toLocal()
+          : DateTime.parse(row['data_hora']).toLocal();
+      final dayKey = DateFormat('yyyy-MM-dd').format(date);
+      agg.revenueByDay[dayKey] = (agg.revenueByDay[dayKey] ?? 0) + breakdownVal;
+
+      final profName = row['profissional']?['nome_completo'] ?? 'Desconhecido';
+      agg.revenueByProfessional[profName] =
+          (agg.revenueByProfessional[profName] ?? 0) + breakdownVal;
+
+      final srvName = row['servicos']?['nome'] ?? 'Desconhecido';
+      agg.revenueByService[srvName] =
+          (agg.revenueByService[srvName] ?? 0) + breakdownVal;
+
+      final methodDisplay = method ?? 'Não Informado';
+      agg.revenueByPaymentMethod[methodDisplay] =
+          (agg.revenueByPaymentMethod[methodDisplay] ?? 0) + breakdownVal;
+
+      if (method == 'convenio' && row['convenio_nome'] != null) {
+        final convName = row['convenio_nome'];
+        agg.revenueByConvenio[convName] =
+            (agg.revenueByConvenio[convName] ?? 0) + breakdownVal;
+      }
+    }
+
+    // 2. Pacotes contratados (não cancelados)
+    //    Filtro por criado_em — a tabela não tem data_pagamento separada;
+    //    pacote é pago no ato da contratação.
+    var queryPackages = _supabase
+        .from('pacotes_contratados')
+        .select('valor_pago, criado_em, status, template:pacotes_templates(comissao_percentual)')
+        .neq('status', 'cancelado')
+        .gte('criado_em', range.start.toUtc().toIso8601String())
+        .lte('criado_em', range.end.toUtc().toIso8601String());
+
+    if (professionalId != null) {
+      queryPackages = queryPackages.eq('profissional_id', professionalId);
+    }
+    final packagesData = (await queryPackages as List?) ?? [];
+
+    for (final row in packagesData) {
+      if (row is! Map<String, dynamic>) continue;
+      final val = (row['valor_pago'] as num?)?.toDouble() ?? 0;
+      final tmpl = row['template'] as Map<String, dynamic>?;
+      final commPercent = (tmpl?['comissao_percentual'] as num?)?.toDouble() ?? 0;
+      final comm = val * (commPercent / 100);
+
+      final breakdownVal = isProfView ? comm : val;
+
+      agg.revenue += breakdownVal;
+      agg.originalRevenue += breakdownVal;
+      agg.commissions += comm;
+
+      final date = DateTime.parse(row['criado_em']).toLocal();
+      final dayKey = DateFormat('yyyy-MM-dd').format(date);
+      agg.revenueByDay[dayKey] = (agg.revenueByDay[dayKey] ?? 0) + breakdownVal;
+    }
+
+    // 3. Vendas de produtos
+    //    Filtro por criado_em — venda de produto é sempre imediata.
+    //    Comissão usa valor_comissao_liquida (já persistido com taxa descontada).
+    //    Para a view do prof escolhemos a comissão BRUTA: recalculamos (val * %)
+    //    a partir da taxa configurada — ou caímos em valor_comissao_liquida
+    //    como fallback se não tivermos o percentual do profissional aqui.
+    //    Como a venda persiste apenas a líquida, usamos ela como aproximação
+    //    da bruta (em produtos é tipicamente igual, sem taxa aplicada na venda).
+    var queryProducts = _supabase
+        .from('vendas_produtos')
+        .select('valor_total, criado_em, forma_pagamento, '
+            'valor_comissao_bruta, valor_comissao_liquida')
+        .gte('criado_em', range.start.toUtc().toIso8601String())
+        .lte('criado_em', range.end.toUtc().toIso8601String());
+
+    if (professionalId != null) {
+      queryProducts = queryProducts.eq('profissional_id', professionalId);
+    }
+    final productsData = (await queryProducts as List?) ?? [];
+
+    for (final row in productsData) {
+      if (row is! Map<String, dynamic>) continue;
+      final val = (row['valor_total'] as num?)?.toDouble() ?? 0;
+      // Para o admin, usar comissão líquida (custo real). Para o prof, bruta.
+      final commLiq = (row['valor_comissao_liquida'] as num?)?.toDouble() ?? 0;
+      final commBruta = (row['valor_comissao_bruta'] as num?)?.toDouble() ?? commLiq;
+      final method = row['forma_pagamento'] as String?;
+      final tax = _calculateTaxes(val, method, 1);
+
+      final breakdownVal = isProfView ? commBruta : val;
+
+      agg.revenue += breakdownVal;
+      agg.originalRevenue += breakdownVal;
+      agg.taxes += tax;
+      agg.commissions += commLiq;
+
+      final date = DateTime.parse(row['criado_em']).toLocal();
+      final dayKey = DateFormat('yyyy-MM-dd').format(date);
+      agg.revenueByDay[dayKey] = (agg.revenueByDay[dayKey] ?? 0) + breakdownVal;
+    }
+
+    return agg;
+  }
 
   @override
   Future<FinancialReport> getFinancialReport(DateTimeRange range, {String? professionalId}) async {
     try {
-      // 1. Fetch current period data (Appointments)
-      var queryAppts = _supabase
-          .from('agendamentos')
-          .select('valor_total, data_hora, status, forma_pagamento, parcelas, valor_comissao, convenio_nome, profissional:perfis!profissional_id(nome_completo), servicos:servicos!servico_id(nome)')
-          .gte('data_hora', range.start.toUtc().toIso8601String())
-          .lte('data_hora', range.end.toUtc().toIso8601String());
+      final agg = await _aggregateFinancials(range, professionalId: professionalId);
 
-      if (professionalId != null) {
-        queryAppts = queryAppts.eq('profissional_id', professionalId);
-      }
-      
-      final currentData = await queryAppts;
-
-      // 2. Fetch Package Sales
-      var queryPackages = _supabase
-          .from('pacotes_contratados')
-          .select('valor_pago, criado_em, status, template:pacotes_templates(comissao_percentual)')
-          .gte('criado_em', range.start.toUtc().toIso8601String())
-          .lte('criado_em', range.end.toUtc().toIso8601String());
-
-      if (professionalId != null) {
-        queryPackages = queryPackages.eq('profissional_id', professionalId);
-      }
-      
-      final packagesData = await queryPackages;
-
-
-      // 3. Fetch Product Sales
-      var queryProducts = _supabase
-          .from('vendas_produtos')
-          .select('valor_total, criado_em, forma_pagamento, valor_comissao_liquida')
-          .gte('criado_em', range.start.toUtc().toIso8601String())
-          .lte('criado_em', range.end.toUtc().toIso8601String());
-
-      if (professionalId != null) {
-        queryProducts = queryProducts.eq('profissional_id', professionalId);
-      }
-      
-      final productsData = await queryProducts;
-
-      // 4. Fetch previous period for growth
+      // Período anterior (apenas para growth %), usando os mesmos critérios
+      // (concluido + pago) — sem isso o growth fica enviesado pelo filtro novo.
       final duration = range.end.difference(range.start);
-      final prevStart = range.start.subtract(duration);
-      final prevEnd = range.start.subtract(const Duration(seconds: 1));
-      
-      var queryPrev = _supabase
-          .from('agendamentos')
-          .select('valor_total')
-          .eq('status', 'concluido')
-          .gte('data_hora', prevStart.toUtc().toIso8601String())
-          .lte('data_hora', prevEnd.toUtc().toIso8601String());
+      final prevRange = DateTimeRange(
+        start: range.start.subtract(duration),
+        end: range.start.subtract(const Duration(seconds: 1)),
+      );
+      final prevAgg = await _aggregateFinancials(prevRange, professionalId: professionalId);
 
-      if (professionalId != null) {
-        queryPrev = queryPrev.eq('profissional_id', professionalId);
-      }
-      
-      final previousData = await queryPrev;
-
-      double totalRevenue = 0;
-      double totalTaxes = 0;
-      double totalCommissions = 0;
-      
-      Map<String, double> revByDay = {};
-      Map<String, double> revByProf = {};
-      Map<String, double> revByServ = {};
-      Map<String, double> revByMethod = {};
-      Map<String, double> revByConvenio = {};
-      int concluidos = 0;
-
-      // Process Appointments
-      for (var row in (currentData as List?) ?? []) {
-        if (row is! Map<String, dynamic>) continue;
-        if (row['status'] == 'concluido') {
-          final val = (row['valor_total'] as num?)?.toDouble() ?? 0;
-          final comm = (row['valor_comissao'] as num?)?.toDouble() ?? 0;
-          final method = row['forma_pagamento'] as String?;
-          final parcelas = (row['parcelas'] as num?)?.toInt() ?? 1;
-          
-          final tax = _calculateTaxes(val, method, parcelas);
-          
-          totalRevenue += val;
-          totalTaxes += tax;
-          totalCommissions += comm;
-          concluidos++;
-
-          final date = DateTime.parse(row['data_hora']).toLocal();
-          final dayKey = DateFormat('yyyy-MM-dd').format(date);
-          revByDay[dayKey] = (revByDay[dayKey] ?? 0) + val;
-
-          final profName = row['profissional']?['nome_completo'] ?? 'Desconhecido';
-          revByProf[profName] = (revByProf[profName] ?? 0) + val;
-
-          final srvName = row['servicos']?['nome'] ?? 'Desconhecido';
-          revByServ[srvName] = (revByServ[srvName] ?? 0) + val;
-
-          final methodDisplay = method ?? 'Não Informado';
-          revByMethod[methodDisplay] = (revByMethod[methodDisplay] ?? 0) + val;
-
-          if (method == 'convenio' && row['convenio_nome'] != null) {
-            final convName = row['convenio_nome'];
-            revByConvenio[convName] = (revByConvenio[convName] ?? 0) + val;
-          }
-        }
-      }
-
-      // Process Packages
-      for (var row in (packagesData as List?) ?? []) {
-        if (row is! Map<String, dynamic> || row['status'] == 'cancelado') continue;
-        final val = (row['valor_pago'] as num?)?.toDouble() ?? 0;
-        final templateData = row['template'] as Map<String, dynamic>?;
-        final commPercent = (templateData?['comissao_percentual'] as num?)?.toDouble() ?? 0;
-        final comm = val * (commPercent / 100);
-
-        totalRevenue += val;
-        totalCommissions += comm;
-        
-        final date = DateTime.parse(row['criado_em']).toLocal();
-        final dayKey = DateFormat('yyyy-MM-dd').format(date);
-        revByDay[dayKey] = (revByDay[dayKey] ?? 0) + val;
-      }
-
-      // Process Products
-      for (var row in (productsData as List?) ?? []) {
-        if (row is! Map<String, dynamic>) continue;
-        final val = (row['valor_total'] as num?)?.toDouble() ?? 0;
-        final comm = (row['valor_comissao_liquida'] as num?)?.toDouble() ?? 0; // NOVO: Persistido
-        final method = row['forma_pagamento'] as String?;
-        final tax = _calculateTaxes(val, method, 1);
-
-        totalRevenue += val;
-        totalTaxes += tax;
-        totalCommissions += comm; // Agora incluído no total de comissões!
-        
-        final date = DateTime.parse(row['criado_em']).toLocal();
-        final dayKey = DateFormat('yyyy-MM-dd').format(date);
-        revByDay[dayKey] = (revByDay[dayKey] ?? 0) + val;
-      }
-
-      double prevRevenue = 0;
-      for (var row in (previousData as List?) ?? []) {
-        if (row is Map<String, dynamic>) {
-          prevRevenue += (row['valor_total'] as num?)?.toDouble() ?? 0;
-        }
-      }
-
-      final timeSeries = revByDay.entries.map((e) => TimeSeriesData(DateTime.parse(e.key), e.value)).toList();
-      timeSeries.sort((a, b) => a.date.compareTo(b.date));
+      final timeSeries = agg.revenueByDay.entries
+          .map((e) => TimeSeriesData(DateTime.parse(e.key), e.value))
+          .toList()
+        ..sort((a, b) => a.date.compareTo(b.date));
 
       return FinancialReport(
-        totalRevenue: totalRevenue,
-        totalTaxes: totalTaxes,
-        totalCommissions: totalCommissions,
-        previousPeriodRevenue: prevRevenue,
+        totalRevenue: agg.revenue,
+        totalOriginalRevenue: agg.originalRevenue,
+        totalDiscounts: agg.discounts,
+        totalTaxes: agg.taxes,
+        totalCommissions: agg.commissions,
+        previousPeriodRevenue: prevAgg.revenue,
         revenueByDay: timeSeries,
-        revenueByProfessional: revByProf,
-        revenueByService: revByServ,
-        revenueByPaymentMethod: revByMethod,
-        revenueByConvenio: revByConvenio,
-        totalAppointments: concluidos,
+        revenueByProfessional: agg.revenueByProfessional,
+        revenueByService: agg.revenueByService,
+        revenueByPaymentMethod: agg.revenueByPaymentMethod,
+        revenueByConvenio: agg.revenueByConvenio,
+        totalAppointments: agg.appointmentsCount,
+        isProfessionalView: professionalId != null,
       );
     } catch (e) {
       rethrow;
@@ -461,139 +552,82 @@ class SupabaseReportRepository implements IReportRepository {
   @override
   Future<FinancialStatement> getFinancialStatement(DateTimeRange range, {String? professionalId}) async {
     try {
-      // 1. Income (Agendamentos, Pacotes, Produtos)
-      var queryAppts = _supabase
-          .from('agendamentos')
-          .select('valor_total, data_hora, forma_pagamento, parcelas, valor_comissao, status')
-          .gte('data_hora', range.start.toUtc().toIso8601String())
-          .lte('data_hora', range.end.toUtc().toIso8601String());
+      final agg = await _aggregateFinancials(range, professionalId: professionalId);
 
-      if (professionalId != null) {
-        queryAppts = queryAppts.eq('profissional_id', professionalId);
-      }
-      
-      final appointmentsData = await queryAppts;
-
-      var queryPackages = _supabase
-          .from('pacotes_contratados')
-          .select('valor_pago, criado_em, status, template:pacotes_templates(comissao_percentual)')
-          .gte('criado_em', range.start.toUtc().toIso8601String())
-          .lte('criado_em', range.end.toUtc().toIso8601String());
-
-      if (professionalId != null) {
-        queryPackages = queryPackages.eq('profissional_id', professionalId);
-      }
-      
-      final packagesData = await queryPackages;
-
-      var queryProducts = _supabase
-          .from('vendas_produtos')
-          .select('valor_total, criado_em, forma_pagamento')
-          .gte('criado_em', range.start.toUtc().toIso8601String())
-          .lte('criado_em', range.end.toUtc().toIso8601String());
-
-      if (professionalId != null) {
-        queryProducts = queryProducts.eq('profissional_id', professionalId);
-      }
-      
-      final productsData = await queryProducts;
-
-      // 2. Expenses (Tabela Contas)
-      // Usually clinic expenses are not filtered by professional
-      final expenseData = await _supabase
-          .from('contas')
-          .select('valor, data_vencimento, categoria, tipo_conta')
-          .eq('tipo_conta', 'pagar')
-          .gte('data_vencimento', range.start.toIso8601String())
-          .lte('data_vencimento', range.end.toIso8601String());
-
-      double totalIncome = 0;
-      double totalTaxes = 0;
-      double totalCommissions = 0;
-      Map<String, double> incomeByDay = {};
-      
-      // Process Appointments
-      for (var row in (appointmentsData as List?) ?? []) {
-        if (row is! Map<String, dynamic>) continue;
-        if (row['status'] == 'concluido') {
-          final val = (row['valor_total'] as num?)?.toDouble() ?? 0;
-          final comm = (row['valor_comissao'] as num?)?.toDouble() ?? 0;
-          final method = row['forma_pagamento'] as String?;
-          final parcelas = (row['parcelas'] as num?)?.toInt() ?? 1;
-          final tax = _calculateTaxes(val, method, parcelas);
-          
-          totalIncome += val;
-          totalTaxes += tax;
-          totalCommissions += comm;
-
-          final date = DateTime.parse(row['data_hora']).toLocal();
-          final key = DateFormat('yyyy-MM-dd').format(date);
-          incomeByDay[key] = (incomeByDay[key] ?? 0) + val;
-        }
-      }
-
-      // Process Packages
-      for (var row in (packagesData as List?) ?? []) {
-        if (row is! Map<String, dynamic> || row['status'] == 'cancelado') continue;
-        final val = (row['valor_pago'] as num?)?.toDouble() ?? 0;
-        final templateData = row['template'] as Map<String, dynamic>?;
-        final commPercent = (templateData?['comissao_percentual'] as num?)?.toDouble() ?? 0;
-        final comm = val * (commPercent / 100);
-
-        totalIncome += val;
-        totalCommissions += comm;
-        
-        final date = DateTime.parse(row['criado_em']).toLocal();
-        final key = DateFormat('yyyy-MM-dd').format(date);
-        incomeByDay[key] = (incomeByDay[key] ?? 0) + val;
-      }
-
-      // Process Products
-      for (var row in (productsData as List?) ?? []) {
-        if (row is! Map<String, dynamic>) continue;
-        final val = (row['valor_total'] as num?)?.toDouble() ?? 0;
-        final method = row['forma_pagamento'] as String?;
-        final tax = _calculateTaxes(val, method, 1);
-
-        totalIncome += val;
-        totalTaxes += tax;
-        
-        final date = DateTime.parse(row['criado_em']).toLocal();
-        final key = DateFormat('yyyy-MM-dd').format(date);
-        incomeByDay[key] = (incomeByDay[key] ?? 0) + val;
-      }
-
+      // Despesas e contas a receber: relatório do profissional NÃO consolida
+      // contas da clínica — só o admin vê.
       double totalExpenses = 0;
+      double accountsReceivable = 0;
+      double accountsPayable = 0;
       Map<String, double> expenseByDay = {};
       Map<String, double> expenseByCat = {};
-      for (var row in (expenseData as List?) ?? []) {
-        if (row is! Map<String, dynamic>) continue;
-        final val = (row['valor'] as num?)?.toDouble() ?? 0;
-        totalExpenses += val;
-        final dateStr = row['data_vencimento'];
-        if (dateStr != null) {
-          final date = DateTime.parse(dateStr).toLocal();
-          final key = DateFormat('yyyy-MM-dd').format(date);
-          expenseByDay[key] = (expenseByDay[key] ?? 0) + val;
+
+      if (professionalId == null) {
+        // Despesas pagas no período (filtra por data_pagamento, não vencimento)
+        final paidExpensesData = await _supabase
+            .from('contas')
+            .select('valor, data_pagamento, categoria')
+            .eq('tipo_conta', 'pagar')
+            .eq('status_pagamento', 'pago')
+            .gte('data_pagamento', range.start.toUtc().toIso8601String())
+            .lte('data_pagamento', range.end.toUtc().toIso8601String());
+
+        for (final row in (paidExpensesData as List?) ?? []) {
+          if (row is! Map<String, dynamic>) continue;
+          final val = (row['valor'] as num?)?.toDouble() ?? 0;
+          totalExpenses += val;
+          final dateStr = row['data_pagamento'];
+          if (dateStr != null) {
+            final date = DateTime.parse(dateStr).toLocal();
+            final key = DateFormat('yyyy-MM-dd').format(date);
+            expenseByDay[key] = (expenseByDay[key] ?? 0) + val;
+          }
+          final cat = row['categoria'] ?? 'Outros';
+          expenseByCat[cat] = (expenseByCat[cat] ?? 0) + val;
         }
-        final cat = row['categoria'] ?? 'Outros';
-        expenseByCat[cat] = (expenseByCat[cat] ?? 0) + val;
+
+        // Contas a receber pendentes (qualquer vencimento — projeção)
+        final receivableData = await _supabase
+            .from('contas')
+            .select('valor')
+            .eq('tipo_conta', 'receber')
+            .eq('status_pagamento', 'pendente');
+
+        for (final row in (receivableData as List?) ?? []) {
+          if (row is! Map<String, dynamic>) continue;
+          accountsReceivable += (row['valor'] as num?)?.toDouble() ?? 0;
+        }
+
+        // Contas a pagar pendentes (projeção de saída futura)
+        final payableData = await _supabase
+            .from('contas')
+            .select('valor')
+            .eq('tipo_conta', 'pagar')
+            .eq('status_pagamento', 'pendente');
+
+        for (final row in (payableData as List?) ?? []) {
+          if (row is! Map<String, dynamic>) continue;
+          accountsPayable += (row['valor'] as num?)?.toDouble() ?? 0;
+        }
       }
 
-      // Generate cash flow data (merging keys)
-      final allDays = {...incomeByDay.keys, ...expenseByDay.keys}.toList();
-      allDays.sort();
-      final cashFlow = allDays.map((day) => CashFlowData(
-        DateTime.parse(day),
-        incomeByDay[day] ?? 0,
-        expenseByDay[day] ?? 0,
-      )).toList();
+      final allDays = {...agg.revenueByDay.keys, ...expenseByDay.keys}.toList()..sort();
+      final cashFlow = allDays
+          .map((day) => CashFlowData(
+                DateTime.parse(day),
+                agg.revenueByDay[day] ?? 0,
+                expenseByDay[day] ?? 0,
+              ))
+          .toList();
 
       return FinancialStatement(
-        income: totalIncome,
+        income: agg.revenue,
+        totalDiscounts: agg.discounts,
         expenses: totalExpenses,
-        totalTaxes: totalTaxes,
-        totalCommissions: totalCommissions,
+        accountsReceivable: accountsReceivable,
+        accountsPayable: accountsPayable,
+        totalTaxes: agg.taxes,
+        totalCommissions: agg.commissions,
         cashFlow: cashFlow,
         expensesByCategory: expenseByCat,
       );
@@ -710,15 +744,16 @@ class SupabaseReportRepository implements IReportRepository {
     try {
       var query = _supabase
           .from('agendamentos')
-          .select('data_hora, valor_total, valor_comissao, status')
+          .select('data_hora, valor_total, valor_comissao, status, pago')
+          .eq('status', 'concluido')
+          .eq('pago', true)
           .gte('data_hora', range.start.toIso8601String())
-          .lte('data_hora', range.end.toIso8601String())
-          .not('status', 'eq', 'cancelado');
+          .lte('data_hora', range.end.toIso8601String());
 
       if (professionalId != null) {
         query = query.eq('profissional_id', professionalId);
       }
-      
+
       final res = await query;
 
       final data = (res as List?) ?? [];
@@ -889,7 +924,7 @@ class SupabaseReportRepository implements IReportRepository {
   @override
   Future<CommissionReport> getCommissionsReport(DateTimeRange range, {String? professionalId}) async {
     try {
-      // 1. Buscar Profissionais
+      // 1. Profissionais ativos
       var queryProfs = _supabase
           .from('perfis')
           .select('id, nome_completo, comissao_agendamentos_percentual, comissao_produtos_percentual')
@@ -899,41 +934,45 @@ class SupabaseReportRepository implements IReportRepository {
       if (professionalId != null) {
         queryProfs = queryProfs.eq('id', professionalId);
       }
-      
-      final professionalsData = await queryProfs;
+      final professionalsData = (await queryProfs as List?) ?? [];
 
-      // 2. Buscar Agendamentos Concluídos
+      // Index rápido: id -> dados (substitui firstWhere O(n) em loop)
+      final profsById = <String, Map<String, dynamic>>{
+        for (final p in professionalsData)
+          (p as Map<String, dynamic>)['id'].toString(): p
+      };
+
+      // 2. Agendamentos concluídos E pagos no período
       var queryAppts = _supabase
           .from('agendamentos')
-          .select('valor_total, forma_pagamento, profissional_id, data_hora')
+          .select('valor_total, valor_comissao, forma_pagamento, parcelas, profissional_id, data_hora')
           .eq('status', 'concluido')
+          .eq('pago', true)
           .gte('data_hora', range.start.toUtc().toIso8601String())
           .lte('data_hora', range.end.toUtc().toIso8601String());
 
       if (professionalId != null) {
         queryAppts = queryAppts.eq('profissional_id', professionalId);
       }
-      
-      final appointmentsData = await queryAppts;
+      final appointmentsData = (await queryAppts as List?) ?? [];
 
-      // 3. Buscar Vendas de Produtos
+      // 3. Vendas de produtos no período (vendas de produto não são parceladas:
+      // tabela `vendas_produtos` não tem coluna `parcelas`).
       var queryProducts = _supabase
           .from('vendas_produtos')
-          .select('valor_total, forma_pagamento, profissional_id, criado_em')
+          .select(
+            'valor_total, forma_pagamento, profissional_id, criado_em, '
+            'valor_comissao_bruta, valor_comissao_liquida',
+          )
           .gte('criado_em', range.start.toUtc().toIso8601String())
           .lte('criado_em', range.end.toUtc().toIso8601String());
 
       if (professionalId != null) {
         queryProducts = queryProducts.eq('profissional_id', professionalId);
       }
-      
-      final productSalesData = await queryProducts;
+      final productSalesData = (await queryProducts as List?) ?? [];
 
-      double totalCommissionedRevenue = 0;
-      double totalCommissionPayout = 0;
-
-      // Helper to determine tax rate
-      double getTaxa(String? forma, int? parcelas) {
+      double getTaxRate(String? forma, int? parcelas) {
         if (forma == 'cartao_debito') return AppConfig.taxaDebito;
         if (forma == 'cartao_credito') {
           return (parcelas ?? 1) > 1 ? AppConfig.taxaCreditoParcelado : AppConfig.taxaCredito;
@@ -941,102 +980,88 @@ class SupabaseReportRepository implements IReportRepository {
         if (forma == 'pix') return AppConfig.taxaPix;
         return 0.0;
       }
-      Map<String, double> payoutsByDay = {};
-      Map<String, ProfessionalCommission> profStats = {};
 
-      // Inicializar estatísticas por profissional
-      for (var p in (professionalsData as List)) {
-        final id = p['id'].toString();
-        profStats[id] = ProfessionalCommission(
-          professionalId: id,
-          professionalName: p['nome_completo'] ?? 'Desconhecido',
-          totalRevenue: 0,
-          commissionBase: 0,
-          commissionAmount: 0,
-          commissionAmountBruta: 0,
-          percentage: ((p['comissao_agendamentos_percentual'] as num?)?.toDouble() ?? 0), // Base inicial
-          appointmentsCount: 0,
-          productsCount: 0,
-        );
-      }
+      double totalCommissionedRevenue = 0;
+      double totalCommissionPayout = 0;
+      final Map<String, double> payoutsByDay = {};
 
-      // Processar Agendamentos
-      for (var appt in (appointmentsData as List)) {
+      // Acumuladores mutáveis por profissional
+      final acc = <String, _CommissionAcc>{
+        for (final entry in profsById.entries)
+          entry.key: _CommissionAcc(
+            id: entry.key,
+            name: entry.value['nome_completo'] ?? 'Desconhecido',
+            percentageDefault:
+                (entry.value['comissao_agendamentos_percentual'] as num?)?.toDouble() ?? 0,
+          ),
+      };
+
+      // 4. Agendamentos: usa valor_comissao PERSISTIDO (mantido coerente
+      // pela trigger fn_recalcular_comissao_agendamento). Aqui só descontamos
+      // a taxa de cartão para chegar ao valor líquido pago.
+      for (final appt in appointmentsData) {
+        if (appt is! Map<String, dynamic>) continue;
         final profId = appt['profissional_id']?.toString();
-        if (profId == null || !profStats.containsKey(profId)) continue;
+        if (profId == null || !acc.containsKey(profId)) continue;
 
         final valorTotal = (appt['valor_total'] as num?)?.toDouble() ?? 0.0;
+        final commBruta = (appt['valor_comissao'] as num?)?.toDouble() ?? 0.0;
         final parcelas = (appt['parcelas'] as num?)?.toInt() ?? 1;
-        final taxa = getTaxa(appt['forma_pagamento']?.toString(), parcelas);
-        final valorBase = valorTotal * (1 - taxa / 100);
-        
-        final prof = professionalsData.firstWhere((p) => p['id'].toString() == profId);
-        final perc = (prof['comissao_agendamentos_percentual'] as num?)?.toDouble() ?? 0.0;
-        final commission = valorBase * (perc / 100);
+        final taxRate = getTaxRate(appt['forma_pagamento']?.toString(), parcelas);
+        final valorBase = valorTotal * (1 - taxRate / 100);
+        final commLiquida = commBruta * (1 - taxRate / 100);
 
-        final stats = profStats[profId]!;
-        profStats[profId] = ProfessionalCommission(
-          professionalId: stats.professionalId,
-          professionalName: stats.professionalName,
-          totalRevenue: stats.totalRevenue + valorTotal,
-          commissionBase: stats.commissionBase + valorBase,
-          commissionAmount: stats.commissionAmount + commission,
-          commissionAmountBruta: stats.commissionAmountBruta + (valorTotal * (perc / 100)),
-          percentage: stats.percentage,
-          appointmentsCount: stats.appointmentsCount + 1,
-          productsCount: stats.productsCount,
-        );
+        final a = acc[profId]!;
+        a.totalRevenue += valorTotal;
+        a.commissionBase += valorBase;
+        a.commissionAmount += commLiquida;
+        a.commissionAmountBruta += commBruta;
+        a.appointmentsCount++;
 
         totalCommissionedRevenue += valorBase;
-        totalCommissionPayout += commission;
+        totalCommissionPayout += commLiquida;
 
         final date = DateTime.parse(appt['data_hora']).toLocal();
         final dayKey = DateFormat('yyyy-MM-dd').format(date);
-        payoutsByDay[dayKey] = (payoutsByDay[dayKey] ?? 0) + commission;
+        payoutsByDay[dayKey] = (payoutsByDay[dayKey] ?? 0) + commLiquida;
       }
 
-      // Processar Vendas de Produtos
-      for (var sale in (productSalesData as List)) {
+      // 5. Vendas de produtos: usam valor_comissao_liquida persistido.
+      for (final sale in productSalesData) {
+        if (sale is! Map<String, dynamic>) continue;
         final profId = sale['profissional_id']?.toString();
-        if (profId == null || !profStats.containsKey(profId)) continue;
+        if (profId == null || !acc.containsKey(profId)) continue;
 
         final valorTotal = (sale['valor_total'] as num?)?.toDouble() ?? 0.0;
-        final parcelas = (sale['parcelas'] as num?)?.toInt() ?? 1;
-        final taxa = getTaxa(sale['forma_pagamento']?.toString(), parcelas);
-        final valorBase = valorTotal * (1 - taxa / 100);
-        
-        final prof = professionalsData.firstWhere((p) => p['id'].toString() == profId);
-        final perc = (prof['comissao_produtos_percentual'] as num?)?.toDouble() ?? 0.0;
-        final commission = valorBase * (perc / 100);
+        final commLiquida = (sale['valor_comissao_liquida'] as num?)?.toDouble() ?? 0.0;
+        final commBruta = (sale['valor_comissao_bruta'] as num?)?.toDouble() ?? commLiquida;
+        final taxRate = getTaxRate(sale['forma_pagamento']?.toString(), 1);
+        final valorBase = valorTotal * (1 - taxRate / 100);
 
-        final stats = profStats[profId]!;
-        profStats[profId] = ProfessionalCommission(
-          professionalId: stats.professionalId,
-          professionalName: stats.professionalName,
-          totalRevenue: stats.totalRevenue + valorTotal,
-          commissionBase: stats.commissionBase + valorBase,
-          commissionAmount: stats.commissionAmount + commission,
-          commissionAmountBruta: stats.commissionAmountBruta + (valorTotal * (perc / 100)),
-          percentage: stats.percentage,
-          appointmentsCount: stats.appointmentsCount,
-          productsCount: stats.productsCount + 1,
-        );
+        final a = acc[profId]!;
+        a.totalRevenue += valorTotal;
+        a.commissionBase += valorBase;
+        a.commissionAmount += commLiquida;
+        a.commissionAmountBruta += commBruta;
+        a.productsCount++;
 
         totalCommissionedRevenue += valorBase;
-        totalCommissionPayout += commission;
+        totalCommissionPayout += commLiquida;
 
         final date = DateTime.parse(sale['criado_em']).toLocal();
         final dayKey = DateFormat('yyyy-MM-dd').format(date);
-        payoutsByDay[dayKey] = (payoutsByDay[dayKey] ?? 0) + commission;
+        payoutsByDay[dayKey] = (payoutsByDay[dayKey] ?? 0) + commLiquida;
       }
 
-      final timeSeries = payoutsByDay.entries.map((e) => TimeSeriesData(DateTime.parse(e.key), e.value)).toList();
-      timeSeries.sort((a, b) => a.date.compareTo(b.date));
+      final timeSeries = payoutsByDay.entries
+          .map((e) => TimeSeriesData(DateTime.parse(e.key), e.value))
+          .toList()
+        ..sort((a, b) => a.date.compareTo(b.date));
 
       return CommissionReport(
         totalCommissionedRevenue: totalCommissionedRevenue,
         totalCommissionPayout: totalCommissionPayout,
-        professionals: profStats.values.toList(),
+        professionals: acc.values.map((a) => a.toReport()).toList(),
         payoutsByDay: timeSeries,
       );
     } catch (e) {

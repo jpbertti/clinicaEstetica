@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:app_clinica_estetica/core/data/models/promotion_model.dart';
+import 'package:app_clinica_estetica/core/utils/image_validator.dart';
 
 class SupabasePromotionRepository {
   final _supabase = Supabase.instance.client;
@@ -80,8 +81,11 @@ class SupabasePromotionRepository {
     }
   }
 
-  /// Upload de imagem para o bucket 'promocoes' (ou 'perfis' se não existir/configurado)
+  /// Upload de imagem para o bucket 'promocoes' (ou 'perfis' se não existir/configurado).
+  /// Valida tipo (PNG/JPG/WEBP) e tamanho (≤5MB) antes de subir — pode lançar
+  /// [ImageValidationError]; chamador deve capturar e exibir ao usuário.
   Future<String?> uploadPromotionImage(String fileName, Uint8List bytes) async {
+    validateImageUpload(bytes);
     try {
       final extension = fileName.split('.').last;
       final uniqueName = 'promo_${DateTime.now().millisecondsSinceEpoch}.$extension';

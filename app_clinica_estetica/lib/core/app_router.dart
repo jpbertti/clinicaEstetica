@@ -33,6 +33,7 @@ import 'package:app_clinica_estetica/features/usuario/presentation/pages/notific
 import 'package:app_clinica_estetica/features/usuario/presentation/pages/perfil/alterar_senha_page.dart';
 import 'package:app_clinica_estetica/features/auth/data/auth_service.dart';
 import 'package:app_clinica_estetica/features/auth/presentation/pages/redefinir_senha_page.dart';
+import 'package:app_clinica_estetica/features/profissional/presentation/widgets/profissional_app_bar.dart';
 import 'package:app_clinica_estetica/features/admin/presentation/pages/shell/admin_shell_page.dart';
 import 'package:app_clinica_estetica/features/admin/presentation/pages/dashboard/admin_dashboard_page.dart';
 import 'package:app_clinica_estetica/features/admin/presentation/pages/agendamentos/admin_agendamentos_page.dart';
@@ -582,7 +583,17 @@ final appRouter = GoRouter(
           path: '/profissional/clientes/:id',
           builder: (context, state) {
             final String id = state.pathParameters['id']!;
-            return AdminDetalhesClientePage(clientId: id);
+            // O profissional shell não fornece AppBar (só retorna o child),
+            // então passamos uma ProfissionalAppBar para a página renderizar.
+            // Já a rota equivalente do admin (/admin/clientes/:id) NÃO passa
+            // appBar — o admin shell cuida disso.
+            return AdminDetalhesClientePage(
+              clientId: id,
+              appBar: const ProfissionalAppBar(
+                title: 'Dados do Cliente',
+                showBackButton: true,
+              ),
+            );
           },
         ),
         GoRoute(

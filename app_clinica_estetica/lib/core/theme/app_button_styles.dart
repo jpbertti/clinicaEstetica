@@ -51,12 +51,13 @@ class AppButtonStyles {
       textStyle: primaryTextStyle(),
     );
   }
-  /// Padrão de estilo de texto para botões de cancelamento
+  /// Padrão de estilo de texto para botões de cancelamento.
+  /// Dourado (accent) sem fundo — pareado com [cancelButtonStyle].
   static TextStyle cancelTextStyle() {
     return const TextStyle(
       fontSize: 14,
       fontWeight: FontWeight.bold,
-      color: Colors.black54,
+      color: AppColors.accent,
     );
   }
 

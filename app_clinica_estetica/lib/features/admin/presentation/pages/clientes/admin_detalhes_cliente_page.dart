@@ -8,7 +8,16 @@ import 'package:app_clinica_estetica/core/data/repositories/supabase_appointment
 class AdminDetalhesClientePage extends StatefulWidget {
   final String clientId;
 
-  const AdminDetalhesClientePage({super.key, required this.clientId});
+  /// AppBar opcional. Quando `null`, a página assume que o shell pai (admin)
+  /// fornece o cabeçalho. Quando setado (rota do profissional, que não tem
+  /// shell com AppBar), a página renderiza esse AppBar.
+  final PreferredSizeWidget? appBar;
+
+  const AdminDetalhesClientePage({
+    super.key,
+    required this.clientId,
+    this.appBar,
+  });
 
   @override
   State<AdminDetalhesClientePage> createState() => _AdminDetalhesClientePageState();
@@ -97,6 +106,7 @@ class _AdminDetalhesClientePageState extends State<AdminDetalhesClientePage> wit
     if (_isLoading) {
       return Scaffold(
         backgroundColor: bgColor,
+        appBar: widget.appBar,
         body: const Center(child: CircularProgressIndicator()),
       );
     }
@@ -104,12 +114,14 @@ class _AdminDetalhesClientePageState extends State<AdminDetalhesClientePage> wit
     if (_clientData == null) {
       return Scaffold(
         backgroundColor: bgColor,
+        appBar: widget.appBar,
         body: const Center(child: Text('Cliente não encontrado')),
       );
     }
 
     return Scaffold(
       backgroundColor: bgColor,
+      appBar: widget.appBar,
       body: SafeArea(
         child: Column(
           children: [

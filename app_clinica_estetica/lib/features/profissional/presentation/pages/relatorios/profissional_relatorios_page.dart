@@ -8,6 +8,7 @@ import 'package:app_clinica_estetica/features/admin/data/repositories/report_rep
 import 'package:app_clinica_estetica/features/admin/data/repositories/supabase_report_repository.dart';
 import 'package:app_clinica_estetica/features/profissional/presentation/widgets/profissional_app_bar.dart';
 import 'package:app_clinica_estetica/features/profissional/presentation/widgets/profissional_bottom_nav_bar.dart';
+import 'package:app_clinica_estetica/core/widgets/states/states.dart';
 
 class ProfissionalRelatoriosPage extends StatefulWidget {
   const ProfissionalRelatoriosPage({super.key});
@@ -24,6 +25,7 @@ class _ProfissionalRelatoriosPageState
   String _selectedPeriod = 'Mês atual';
 
   bool _isLoading = true;
+  Object? _loadError;
   FinancialReport? _financial;
   PatientReport? _patients;
   OperationalReport? _operational;
@@ -84,7 +86,10 @@ class _ProfissionalRelatoriosPageState
   }
 
   Future<void> _loadSummary() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final profId = _professionalId;
       final results = await Future.wait([
@@ -99,6 +104,7 @@ class _ProfissionalRelatoriosPageState
       _statement = results[3] as FinancialStatement;
     } catch (e) {
       debugPrint('Erro ao carregar relatórios do profissional: $e');
+      if (mounted) setState(() => _loadError = e);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -117,8 +123,10 @@ class _ProfissionalRelatoriosPageState
       appBar: const ProfissionalAppBar(title: 'Relatórios'),
       bottomNavigationBar:
           const ProfissionalBottomNavigationBar(activeIndex: 1),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
+      body: _loadError != null
+          ? ErrorState(error: _loadError!, onRetry: _loadSummary)
+          : _isLoading
+          ? const LoadingState()
           : RefreshIndicator(
               onRefresh: _loadSummary,
               child: SingleChildScrollView(
@@ -193,11 +201,11 @@ class _ProfissionalRelatoriosPageState
                         child: Row(
                           children: [
                             _buildSummaryCard(
-                              title: 'Faturamento',
+                              title: 'Comissão recebida',
                               value: currencyFormat
                                   .format(_financial?.totalRevenue ?? 0),
                               icon: Icons.payments_outlined,
-                              trendLabel: 'receita no período',
+                              trendLabel: 'no período',
                               growth: _financial?.revenueGrowth ?? 0,
                               showTrend: false,
                               primaryGreen: primaryGreen,
@@ -205,11 +213,11 @@ class _ProfissionalRelatoriosPageState
                             ),
                             const SizedBox(width: 12),
                             _buildSummaryCard(
-                              title: 'Agendamentos',
+                              title: 'Atendimentos',
                               value:
                                   '${_operational?.totalAgendamentos ?? 0}',
                               icon: Icons.calendar_month_outlined,
-                              trendLabel: 'atendimentos',
+                              trendLabel: 'concluídos',
                               growth: (_operational?.totalAgendamentos
                                       .toDouble() ??
                                   0),
@@ -219,7 +227,7 @@ class _ProfissionalRelatoriosPageState
                             ),
                             const SizedBox(width: 12),
                             _buildSummaryCard(
-                              title: 'Ticket médio',
+                              title: 'Comissão média',
                               value: currencyFormat
                                   .format(_financial?.averageTicket ?? 0),
                               icon: Icons.confirmation_number_outlined,
@@ -228,18 +236,6 @@ class _ProfissionalRelatoriosPageState
                               showTrend: false,
                               primaryGreen: primaryGreen,
                               accent: accent,
-                            ),
-                            const SizedBox(width: 12),
-                            _buildSummaryCard(
-                              title: 'Comissões',
-                              value: currencyFormat
-                                  .format(_financial?.totalCommissions ?? 0),
-                              icon: Icons.account_balance_outlined,
-                              trendLabel: 'a receber',
-                              growth: 0,
-                              showTrend: false,
-                              primaryGreen: primaryGreen,
-                              accent: AppColors.success,
                             ),
                           ],
                         ),

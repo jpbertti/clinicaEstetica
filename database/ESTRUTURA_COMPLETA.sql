@@ -167,6 +167,17 @@ CREATE TABLE IF NOT EXISTS public.agendamentos (
     valor_comissao DECIMAL(10,2) DEFAULT 0,
     pacote_contratado_id UUID REFERENCES public.pacotes_contratados(id) ON DELETE SET NULL,
     sessao_numero INT, -- NOVO: Número da sessão neste pacote
+    -- Desconto rastreável (ver migration: database/migrations/2026-05-02_desconto_agendamento.sql).
+    -- Invariante mantida pela aplicação: valor_total = valor_original - desconto_valor.
+    valor_original DECIMAL(10,2),
+    desconto_valor DECIMAL(10,2) DEFAULT 0 CHECK (desconto_valor >= 0),
+    -- Tipo do input escolhido pelo operador ('percentual' | 'reais') —
+    -- ver migration: 2026-05-08_desconto_tipo_agendamento.sql.
+    -- NULL para registros legados; o app trata como 'percentual'.
+    desconto_tipo TEXT CHECK (desconto_tipo IN ('percentual', 'reais')),
+    desconto_motivo TEXT,
+    desconto_aplicado_por UUID REFERENCES public.perfis(id),
+    desconto_aplicado_em TIMESTAMP WITH TIME ZONE,
     criado_em TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
     CONSTRAINT chk_data_hora_futura CHECK (data_hora >= criado_em - interval '1 minute')
 );
@@ -299,6 +310,9 @@ CREATE TABLE IF NOT EXISTS public.configuracoes_clinica (
     taxa_credito DECIMAL(5,2) DEFAULT 0,
     taxa_credito_parcelado DECIMAL(5,2) DEFAULT 0,
     taxa_pix DECIMAL(5,2) DEFAULT 0,
+    -- Limite máximo de desconto em agendamentos (100 = sem limite efetivo).
+    -- Ver migration: database/migrations/2026-05-02_desconto_agendamento.sql
+    desconto_maximo_percentual DECIMAL(5,2) DEFAULT 100 CHECK (desconto_maximo_percentual BETWEEN 0 AND 100),
     atualizado_em TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -540,7 +554,9 @@ BEGIN
 
     RETURN v_user_id;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+-- Inclui `extensions` no search_path porque a função usa pgcrypto (crypt/gen_salt).
+-- Ver migration: database/migrations/2026-05-08_fix_search_path_pgcrypto.sql
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions;
 
 -- Habilitar RLS
 ALTER TABLE public.perfis ENABLE ROW LEVEL SECURITY;
@@ -605,10 +621,19 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 
 DROP POLICY IF EXISTS "Usuários podem visualizar perfis" ON public.perfis;
-CREATE POLICY "Usuários podem visualizar perfis" ON public.perfis 
-    FOR SELECT 
-    TO authenticated 
+CREATE POLICY "Usuários podem visualizar perfis" ON public.perfis
+    FOR SELECT
+    TO authenticated
     USING (tipo IN ('profissional', 'admin', 'administrador') OR auth.uid() = id);
+
+-- Permite que profissionais listem clientes (necessário para o fluxo de
+-- novo agendamento em /profissional/novo-agendamento).
+-- Ver migration: database/migrations/2026-05-02_profissional_ve_clientes.sql
+DROP POLICY IF EXISTS "Profissionais visualizam clientes" ON public.perfis;
+CREATE POLICY "Profissionais visualizam clientes" ON public.perfis
+    FOR SELECT
+    TO authenticated
+    USING (public.is_profissional() AND tipo = 'cliente');
 
 DROP POLICY IF EXISTS "Usuários editam próprio perfil" ON public.perfis;
 CREATE POLICY "Usuários editam próprio perfil" ON public.perfis 
@@ -767,20 +792,19 @@ CREATE POLICY "Vendedores podem ver caixas abertos" ON public.caixas
     FOR SELECT TO authenticated USING (status = 'aberto');
 
 -- Políticas de CONTAS
+-- Ver migration: database/migrations/2026-05-02_rls_contas_dashboard.sql
 ALTER TABLE public.contas ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Usuários autenticados veem contas" ON public.contas;
-CREATE POLICY "Usuários autenticados veem contas" ON public.contas FOR SELECT TO authenticated USING (true);
-DROP POLICY IF EXISTS "Usuários autenticados inserem contas" ON public.contas;
-CREATE POLICY "Usuários autenticados inserem contas" ON public.contas FOR INSERT TO authenticated WITH CHECK (true);
+DROP POLICY IF EXISTS "Admin ou dono vê contas" ON public.contas;
+CREATE POLICY "Admin ou dono vê contas" ON public.contas
+    FOR SELECT TO authenticated
+    USING (public.is_admin() OR auth.uid() = profissional_id);
 DROP POLICY IF EXISTS "Admins gerenciam contas" ON public.contas;
 CREATE POLICY "Admins gerenciam contas" ON public.contas FOR ALL TO authenticated USING (public.is_admin());
 
--- Políticas de DASHBOARD_ATIVIDADES (Permitir logs automáticos)
+-- Políticas de DASHBOARD_ATIVIDADES
+-- Inserts vêm via RPC `registrar_atividade_dashboard` (SECURITY DEFINER).
+-- SELECT/INSERT diretos restritos a admin (definidos abaixo na seção própria).
 ALTER TABLE public.dashboard_atividades ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Autenticados veem atividades" ON public.dashboard_atividades;
-CREATE POLICY "Autenticados veem atividades" ON public.dashboard_atividades FOR SELECT TO authenticated USING (true);
-DROP POLICY IF EXISTS "Autenticados inserem atividades" ON public.dashboard_atividades;
-CREATE POLICY "Autenticados inserem atividades" ON public.dashboard_atividades FOR INSERT TO authenticated WITH CHECK (true);
 
 -- Políticas de PRODUTOS
 DROP POLICY IF EXISTS "Produtos visíveis para todos" ON public.produtos;
@@ -907,7 +931,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS trg_notificacao_agendamento_insert ON public.agendamentos;
 CREATE TRIGGER trg_notificacao_agendamento_insert AFTER INSERT ON public.agendamentos FOR EACH ROW EXECUTE FUNCTION public.fn_gerar_notificacao_agendamento();
@@ -957,7 +981,7 @@ BEGIN
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 
 -- Garantir que os triggers não existam antes de criar
@@ -1119,7 +1143,9 @@ BEGIN
 
     RETURN v_user_id;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+-- Inclui `extensions` no search_path porque a função usa pgcrypto (crypt/gen_salt).
+-- Ver migration: database/migrations/2026-05-08_fix_search_path_pgcrypto.sql
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions;
 
 -- Comentário: Esta função deve ser executada como 'postgres' no SQL Editor
 
@@ -1208,7 +1234,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS trg_disponibilidade_padrao ON public.perfis;
 CREATE TRIGGER trg_disponibilidade_padrao
@@ -1228,7 +1254,7 @@ BEGIN
         ativo = true 
     WHERE id = p_user_id;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- Função para inativar usuários (clientes) sem login por 30 dias
 CREATE OR REPLACE FUNCTION public.limpar_usuarios_inativos_30_dias()
@@ -1240,7 +1266,7 @@ BEGIN
       AND ativo = true
       AND ultimo_login < (now() - INTERVAL '30 days');
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- ========================================================
 -- SISTEMA DE LOGS E ATIVIDADES DO DASHBOARD
@@ -1305,7 +1331,7 @@ BEGIN
         VALUES (v_admin_id, p_titulo, p_mensagem, p_tipo, p_metadata);
     END LOOP;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- ========================================================
 -- SISTEMA DE PREVENÇÃO DE CONFLITOS DE AGENDAMENTO
@@ -1357,12 +1383,47 @@ BEGIN
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS trg_check_disponibilidade ON public.agendamentos;
 CREATE TRIGGER trg_check_disponibilidade
 BEFORE INSERT OR UPDATE ON public.agendamentos
 FOR EACH ROW EXECUTE FUNCTION public.verificar_disponibilidade_agendamento();
+
+-- Recalcula valor_comissao automaticamente sempre que valor_total mudar.
+-- Garante a invariante: valor_comissao = valor_total × % do profissional.
+-- Ver migration: database/migrations/2026-05-02_trigger_recalcular_comissao.sql
+CREATE OR REPLACE FUNCTION public.fn_recalcular_comissao_agendamento()
+RETURNS TRIGGER AS $$
+DECLARE
+  v_percentual DECIMAL(5,2);
+BEGIN
+  IF NEW.status = 'cancelado' OR NEW.valor_total IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF (TG_OP = 'INSERT')
+     OR (TG_OP = 'UPDATE' AND COALESCE(OLD.valor_total, -1) IS DISTINCT FROM COALESCE(NEW.valor_total, -1))
+  THEN
+    SELECT comissao_agendamentos_percentual
+      INTO v_percentual
+      FROM public.perfis
+     WHERE id = NEW.profissional_id;
+
+    NEW.valor_comissao := ROUND(
+      (NEW.valor_total * COALESCE(v_percentual, 0) / 100)::numeric,
+      2
+    );
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+DROP TRIGGER IF EXISTS trg_recalcular_comissao_agendamento ON public.agendamentos;
+CREATE TRIGGER trg_recalcular_comissao_agendamento
+BEFORE INSERT OR UPDATE ON public.agendamentos
+FOR EACH ROW EXECUTE FUNCTION public.fn_recalcular_comissao_agendamento();
 
 
 -- ========================================================
@@ -1920,24 +1981,8 @@ CREATE TABLE IF NOT EXISTS public.produtos (
 ALTER TABLE public.produtos ADD COLUMN IF NOT EXISTS data_vencimento DATE;
 ALTER TABLE public.produtos ADD COLUMN IF NOT EXISTS comissao_percentual DECIMAL(5,2) DEFAULT 0;
 
--- Tabela de Vendas de Produtos (Itens do Pedido)
-CREATE TABLE IF NOT EXISTS public.vendas_produtos (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    produto_id UUID NOT NULL REFERENCES public.produtos(id) ON DELETE CASCADE,
-    caixa_id UUID NOT NULL REFERENCES public.caixas(id),
-    cliente_id UUID REFERENCES public.perfis(id),
-    profissional_id UUID REFERENCES public.perfis(id),
-    quantidade INT NOT NULL,
-    valor_unitario DECIMAL(10,2) NOT NULL,
-    valor_total DECIMAL(10,2) NOT NULL,
-    forma_pagamento TEXT DEFAULT 'dinheiro',
-    parcelas INT DEFAULT 1,
-    valor_comissao_bruta DECIMAL(10,2),
-    valor_comissao_liquida DECIMAL(10,2),
-    criado_em TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
-);
-
--- Habilitar RLS
+-- vendas_produtos: tabela já definida acima (linha ~381). A definição
+-- duplicada que existia aqui foi removida. RLS e policies seguem abaixo.
 ALTER TABLE public.produtos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.vendas_produtos ENABLE ROW LEVEL SECURITY;
 
@@ -2108,7 +2153,7 @@ BEGIN
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- Gatilho para processar venda de produto automaticamente
 DROP TRIGGER IF EXISTS trg_venda_produto_processamento ON public.vendas_produtos;
@@ -2188,7 +2233,7 @@ BEGIN
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- Gatilho para processar financeiro de agendamentos
 DROP TRIGGER IF EXISTS trg_venda_agendamento_financeiro ON public.agendamentos;
@@ -2261,7 +2306,7 @@ BEGIN
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- Atualizar a trigger para disparar no INSERT também
 DROP TRIGGER IF EXISTS trg_log_estoque_ajuste ON public.produtos;
@@ -2362,7 +2407,7 @@ BEGIN
     END IF;
 RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 
 DROP TRIGGER IF EXISTS trg_notificar_admin_no_show ON public.agendamentos;
@@ -2470,7 +2515,7 @@ BEGIN
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- Triggers para Bloqueios e Almoço
 DROP TRIGGER IF EXISTS trg_notificar_bloqueio ON public.bloqueios_agenda;
@@ -2507,7 +2552,7 @@ BEGIN
     
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS trg_atualizar_pacote ON public.agendamentos;
 CREATE TRIGGER trg_atualizar_pacote
@@ -2526,7 +2571,7 @@ BEGIN
                END
   WHERE id = contract_id;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 
 -- --------------------------------------------------------
@@ -2646,8 +2691,17 @@ CREATE POLICY "Deleção Autenticada" ON storage.objects FOR DELETE USING (auth.
 -- 1. AGENDAMENTOS: Permite que Admins insiram agendamentos para qualquer cliente
 DROP POLICY IF EXISTS "Admins inserem agendamentos" ON public.agendamentos;
 CREATE POLICY "Admins inserem agendamentos" ON public.agendamentos
-    FOR INSERT 
+    FOR INSERT
     WITH CHECK (public.is_admin());
+
+-- 1b. AGENDAMENTOS: Permite que profissionais criem agendamentos para qualquer
+-- cliente, contanto que sejam o profissional do agendamento.
+-- Ver migration: database/migrations/2026-05-02_profissional_insere_agendamentos.sql
+DROP POLICY IF EXISTS "Profissionais inserem seus agendamentos" ON public.agendamentos;
+CREATE POLICY "Profissionais inserem seus agendamentos" ON public.agendamentos
+    FOR INSERT
+    TO authenticated
+    WITH CHECK (public.is_profissional() AND auth.uid() = profissional_id);
 
 -- 2. PACOTES CONTRATADOS: Permite que Admins contratem pacotes para clientes
 DROP POLICY IF EXISTS "Admins contratam pacotes" ON public.pacotes_contratados;

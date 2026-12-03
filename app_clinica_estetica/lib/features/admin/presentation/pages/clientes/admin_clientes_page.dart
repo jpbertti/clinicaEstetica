@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 import 'package:go_router/go_router.dart';
-import 'package:app_clinica_estetica/core/theme/app_button_styles.dart';
+import 'package:app_clinica_estetica/core/widgets/states/states.dart';
 
 class AdminClientesPage extends StatefulWidget {
   const AdminClientesPage({super.key});
@@ -16,6 +16,7 @@ class _AdminClientesPageState extends State<AdminClientesPage> {
   final _supabase = Supabase.instance.client;
   String _selectedFilter = 'Todos';
   bool _isLoading = true;
+  Object? _loadError;
   List<Map<String, dynamic>> _allClients = [];
   List<Map<String, dynamic>> _filteredClients = [];
 
@@ -35,7 +36,10 @@ class _AdminClientesPageState extends State<AdminClientesPage> {
   }
 
   Future<void> _loadClients() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       // Busca clientes e seus agendamentos para determinar o último atendimento
       final response = await _supabase
@@ -45,17 +49,17 @@ class _AdminClientesPageState extends State<AdminClientesPage> {
           .order('nome_completo');
 
       final List<dynamic> data = response as List<dynamic>;
-      
+
       _allClients = data.map((clientData) {
         final client = clientData as Map<String, dynamic>;
         final agendamentos = (client['agendamentos'] as List? ?? []);
-        
+
         // Ordenar agendamentos por data decrescente
         final sortedAgendamentos = List.from(agendamentos)
           ..sort((a, b) => (b['data_hora'] as String).compareTo(a['data_hora'] as String));
 
-        final String? lastAppointment = sortedAgendamentos.isNotEmpty 
-            ? sortedAgendamentos.first['data_hora'] 
+        final String? lastAppointment = sortedAgendamentos.isNotEmpty
+            ? sortedAgendamentos.first['data_hora']
             : null;
 
         // Regra para "Novo": Criado nos últimos 30 dias AND nenhum agendamento concluído
@@ -79,9 +83,7 @@ class _AdminClientesPageState extends State<AdminClientesPage> {
     } catch (e) {
       debugPrint('Erro ao carregar clientes: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Erro ao carregar clientes: $e')),
-        );
+        setState(() => _loadError = e);
       }
     } finally {
       if (mounted) {
@@ -288,38 +290,44 @@ class _AdminClientesPageState extends State<AdminClientesPage> {
           child: RefreshIndicator(
             onRefresh: _loadClients,
             color: primaryGreen,
-            child: _isLoading && _allClients.isEmpty
-                ? const Center(child: CircularProgressIndicator(color: primaryGreen))
-                : _filteredClients.isEmpty
-                    ? LayoutBuilder(
-                        builder: (context, constraints) => SingleChildScrollView(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                            child: Center(
-                              child: Text(
-                                'Nenhum cliente encontrado',
-                                style: TextStyle(color: softGreen),
-                              ),
-                            ),
-                          ),
-                        ),
-                      )
-                    : ListView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        itemCount: _filteredClients.length,
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                        itemBuilder: (context, index) {
-                          return _buildClientCard(
-                            context: context,
-                            client: _filteredClients[index],
-                            primaryGreen: primaryGreen,
-                            goldColor: goldColor,
-                            softGreen: softGreen,
-                            premiumGray: premiumGray,
-                          );
-                        },
-                      ),
+            child: AsyncStateBuilder<List<Map<String, dynamic>>>(
+              isLoading: _isLoading,
+              error: _loadError,
+              data: _filteredClients,
+              isEmpty: (list) => list.isEmpty,
+              emptyMessage: 'Nenhum cliente encontrado',
+              emptySecondaryMessage: _searchController.text.isNotEmpty || _selectedFilter != 'Todos'
+                  ? 'Tente outro filtro ou busca.'
+                  : 'Cadastre seu primeiro cliente para começar.',
+              emptyIcon: Icons.people_outline,
+              emptyAction: _searchController.text.isEmpty && _selectedFilter == 'Todos'
+                  ? ElevatedButton.icon(
+                      onPressed: () async {
+                        final result = await context.push('/admin/clientes/novo');
+                        if (result == true) _loadClients();
+                      },
+                      icon: const Icon(Icons.add),
+                      label: const Text('Adicionar cliente'),
+                    )
+                  : null,
+              loadingVariant: LoadingVariant.listSkeleton,
+              onRetry: _loadClients,
+              builder: (ctx, list) => ListView.builder(
+                physics: const AlwaysScrollableScrollPhysics(),
+                itemCount: list.length,
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+                itemBuilder: (context, index) {
+                  return _buildClientCard(
+                    context: context,
+                    client: list[index],
+                    primaryGreen: primaryGreen,
+                    goldColor: goldColor,
+                    softGreen: softGreen,
+                    premiumGray: premiumGray,
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ],

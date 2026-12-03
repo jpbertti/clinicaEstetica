@@ -1,27 +1,46 @@
 
 class FinancialReport {
   final double totalRevenue;
+  final double totalOriginalRevenue;
+  final double totalDiscounts;
   final double totalTaxes;
   final double totalCommissions;
   final double previousPeriodRevenue;
   final List<TimeSeriesData> revenueByDay;
   final Map<String, double> revenueByProfessional;
   final Map<String, double> revenueByService;
-  final Map<String, double> revenueByPaymentMethod; // 'pix', 'convenio', etc.
-  final Map<String, double> revenueByConvenio; // Specific names
+  final Map<String, double> revenueByPaymentMethod;
+  final Map<String, double> revenueByConvenio;
   final int totalAppointments;
-  
+
+  /// Quando `true`, o relatório é a visão do profissional:
+  /// `totalRevenue` (e todos os mapas de breakdown) representam **comissão**,
+  /// não receita bruta. A UI deve trocar labels ("Comissão recebida" no lugar
+  /// de "Receita") e esconder métricas que não fazem sentido pro prof
+  /// (despesas, comissões a pagar, etc.).
+  final bool isProfessionalView;
+
   double get netRevenue => totalRevenue - totalTaxes;
   double get operatingProfit => netRevenue - totalCommissions;
 
-  double get revenueGrowth => previousPeriodRevenue == 0 
-      ? 0 
+  double get revenueGrowth => previousPeriodRevenue == 0
+      ? 0
       : ((totalRevenue - previousPeriodRevenue) / previousPeriodRevenue) * 100;
 
   double get averageTicket => totalAppointments == 0 ? 0 : totalRevenue / totalAppointments;
 
+  /// Comissão sobre receita líquida (após taxas de cartão).
+  /// O valor pago ao profissional na prática.
+  double get netCommissions {
+    if (totalRevenue == 0) return 0;
+    final taxRatio = totalTaxes / totalRevenue;
+    return totalCommissions * (1 - taxRatio);
+  }
+
   FinancialReport({
     required this.totalRevenue,
+    required this.totalOriginalRevenue,
+    required this.totalDiscounts,
     required this.totalTaxes,
     required this.totalCommissions,
     required this.previousPeriodRevenue,
@@ -31,24 +50,35 @@ class FinancialReport {
     required this.revenueByPaymentMethod,
     required this.revenueByConvenio,
     required this.totalAppointments,
+    this.isProfessionalView = false,
   });
 }
 
 class FinancialStatement {
   final double income;
+  final double totalDiscounts;
   final double expenses;
+  final double accountsReceivable; // Contas a receber pendentes (tipo_conta='receber')
+  final double accountsPayable;    // Contas a pagar pendentes (tipo_conta='pagar', não pagas)
   final double totalTaxes;
   final double totalCommissions;
-  final List<CashFlowData> cashFlow; // Income vs Expenses over time
+  final List<CashFlowData> cashFlow;
   final Map<String, double> expensesByCategory;
 
   double get netRevenue => income - totalTaxes;
   double get netProfit => netRevenue - totalCommissions - expenses;
   double get profitMargin => income == 0 ? 0 : (netProfit / income) * 100;
 
+  /// Resultado projetado considerando contas a receber/pagar pendentes.
+  double get projectedNetProfit =>
+      netProfit + accountsReceivable - accountsPayable;
+
   FinancialStatement({
     required this.income,
+    required this.totalDiscounts,
     required this.expenses,
+    required this.accountsReceivable,
+    required this.accountsPayable,
     required this.totalTaxes,
     required this.totalCommissions,
     required this.cashFlow,

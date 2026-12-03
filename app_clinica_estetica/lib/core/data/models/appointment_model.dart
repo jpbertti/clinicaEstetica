@@ -25,6 +25,13 @@ class AppointmentModel {
   final String? pacoteNome;
   final int? sessaoNumero;
 
+  // Desconto rastreável. Invariante: valorTotal == valorOriginal - descontoValor.
+  final double? valorOriginal;
+  final double? descontoValor;
+  final String? descontoMotivo;
+  final String? descontoAplicadoPor;
+  final DateTime? descontoAplicadoEm;
+
   AppointmentModel({
     required this.id,
     required this.clienteId,
@@ -45,6 +52,11 @@ class AppointmentModel {
     this.pacoteContratadoId,
     this.pacoteNome,
     this.sessaoNumero,
+    this.valorOriginal,
+    this.descontoValor,
+    this.descontoMotivo,
+    this.descontoAplicadoPor,
+    this.descontoAplicadoEm,
   });
 
   factory AppointmentModel.fromJson(Map<String, dynamic> json) {
@@ -72,6 +84,17 @@ class AppointmentModel {
       pacoteContratadoId: json['pacote_contratado_id'],
       pacoteNome: json['pacotes_contratados']?['pacotes_templates']?['titulo'],
       sessaoNumero: json['sessao_numero'] != null ? (json['sessao_numero'] as num).toInt() : null,
+      valorOriginal: json['valor_original'] != null
+          ? (json['valor_original'] as num).toDouble()
+          : null,
+      descontoValor: json['desconto_valor'] != null
+          ? (json['desconto_valor'] as num).toDouble()
+          : null,
+      descontoMotivo: json['desconto_motivo'],
+      descontoAplicadoPor: json['desconto_aplicado_por'],
+      descontoAplicadoEm: json['desconto_aplicado_em'] != null
+          ? DateTime.parse(json['desconto_aplicado_em']).toLocal()
+          : null,
     );
   }
 
@@ -100,6 +123,11 @@ Map<String, dynamic> toJson() {
     'valor_total': valorTotal,
     'pacote_contratado_id': pacoteContratadoId,
     'sessao_numero': sessaoNumero,
+    'valor_original': valorOriginal,
+    'desconto_valor': descontoValor,
+    'desconto_motivo': descontoMotivo,
+    'desconto_aplicado_por': descontoAplicadoPor,
+    'desconto_aplicado_em': descontoAplicadoEm?.toIso8601String(),
   };
 }
 }

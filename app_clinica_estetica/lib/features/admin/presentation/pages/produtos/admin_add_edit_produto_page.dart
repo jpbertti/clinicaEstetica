@@ -199,11 +199,8 @@ class _AdminAddEditProdutoPageState extends State<AdminAddEditProdutoPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            style: TextButton.styleFrom(side: BorderSide.none),
-            child: const Text(
-              'Cancelar',
-              style: TextStyle(color: AppColors.accent),
-            ),
+            style: AppButtonStyles.cancelButtonStyle(),
+            child: Text('Cancelar', style: AppButtonStyles.cancelTextStyle()),
           ),
           ElevatedButton(
             onPressed: () {
@@ -493,9 +490,10 @@ class _AdminAddEditProdutoPageState extends State<AdminAddEditProdutoPage> {
                         Expanded(
                           child: TextButton(
                             onPressed: () => context.pop(),
+                            style: AppButtonStyles.cancelButtonStyle(),
                             child: Text(
                               'Cancelar',
-                              style: TextStyle(color: AppColors.accent),
+                              style: AppButtonStyles.cancelTextStyle(),
                             ),
                           ),
                         ),

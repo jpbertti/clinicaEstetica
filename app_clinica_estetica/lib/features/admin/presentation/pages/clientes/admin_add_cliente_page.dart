@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:mask_text_input_formatter/mask_text_input_formatter.dart';
 import '../../../../auth/data/auth_service.dart';
 import 'package:app_clinica_estetica/core/theme/app_button_styles.dart';
+import 'package:app_clinica_estetica/core/utils/image_validator.dart';
 
 class AdminAddClientePage extends StatefulWidget {
   const AdminAddClientePage({super.key});
@@ -27,8 +29,16 @@ class _AdminAddClientePageState extends State<AdminAddClientePage> {
   final _telefoneController = TextEditingController();
   final _obsController = TextEditingController();
   
-  // Default password as requested
-  final String _defaultPassword = '123456';
+  // Senha aleatória gerada uma vez por sessão de cadastro.
+  // Exibida ao admin para que ele copie e envie ao cliente.
+  late final String _defaultPassword = _generateRandomPassword();
+
+  static String _generateRandomPassword() {
+    // Caracteres ambíguos (0/O, 1/l/I) removidos para reduzir confusão na leitura.
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    final rng = Random.secure();
+    return List.generate(12, (_) => chars[rng.nextInt(chars.length)]).join();
+  }
 
   Uint8List? _imageBytes;
   XFile? _imageFile;
@@ -54,13 +64,21 @@ class _AdminAddClientePageState extends State<AdminAddClientePage> {
 
   Future<void> _pickImage() async {
     final XFile? image = await _picker.pickImage(source: ImageSource.gallery);
-    if (image != null) {
-      final bytes = await image.readAsBytes();
-      setState(() {
-        _imageFile = image;
-        _imageBytes = bytes;
-      });
+    if (image == null) return;
+    final bytes = await image.readAsBytes();
+    try {
+      validateImageUpload(bytes);
+    } on ImageValidationError catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+      );
+      return;
     }
+    setState(() {
+      _imageFile = image;
+      _imageBytes = bytes;
+    });
   }
 
   Future<String?> _uploadImage(String email) async {
@@ -117,13 +135,8 @@ class _AdminAddClientePageState extends State<AdminAddClientePage> {
       );
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Cliente cadastrado com sucesso!'),
-            backgroundColor: Color(0xFF2D5A46),
-          ),
-        );
-        context.pop(true); // Return true to trigger refresh
+        await _showSenhaTemporariaDialog();
+        if (mounted) context.pop(true); // Return true to trigger refresh
       }
     } catch (e) {
       if (mounted) {
@@ -134,6 +147,79 @@ class _AdminAddClientePageState extends State<AdminAddClientePage> {
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
+  }
+
+  Future<void> _showSenhaTemporariaDialog() async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cliente cadastrado com sucesso'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Envie estas credenciais ao cliente. Recomende que ele troque a '
+              'senha após o primeiro login.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+            const Text('E-mail', style: TextStyle(fontSize: 11, color: Colors.black54)),
+            SelectableText(
+              _emailController.text,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            const Text('Senha temporária', style: TextStyle(fontSize: 11, color: Colors.black54)),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              margin: const EdgeInsets.only(top: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF6F4EF),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFC7A36B), width: 1),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      _defaultPassword,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.copy, size: 18),
+                    tooltip: 'Copiar senha',
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: _defaultPassword));
+                      if (ctx.mounted) {
+                        ScaffoldMessenger.of(ctx).showSnackBar(
+                          const SnackBar(
+                            content: Text('Senha copiada'),
+                            duration: Duration(seconds: 2),
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Pronto'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -302,7 +388,7 @@ class _AdminAddClientePageState extends State<AdminAddClientePage> {
                         ),
                         const SizedBox(height: 20),
                         _buildInputField(
-                          label: 'Senha padrão',
+                          label: 'Senha temporária (gerada)',
                           controller: TextEditingController(text: _defaultPassword),
                           icon: Icons.lock_outline,
                           enabled: false,
@@ -328,13 +414,10 @@ class _AdminAddClientePageState extends State<AdminAddClientePage> {
                             Expanded(
                               child: TextButton(
                                 onPressed: () => context.pop(),
-                                style: TextButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(vertical: 16),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                ),
+                                style: AppButtonStyles.cancelButtonStyle(),
                                 child: Text(
                                   'Cancelar',
-                                  style: AppButtonStyles.primaryTextStyle(color: accentColor),
+                                  style: AppButtonStyles.cancelTextStyle(),
                                 ),
                               ),
                             ),

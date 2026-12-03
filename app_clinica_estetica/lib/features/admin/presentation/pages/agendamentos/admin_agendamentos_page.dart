@@ -14,6 +14,9 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:app_clinica_estetica/core/theme/app_colors.dart';
 import 'package:app_clinica_estetica/core/theme/app_button_styles.dart';
 import 'package:app_clinica_estetica/core/utils/string_utils.dart';
+import 'package:app_clinica_estetica/core/widgets/payment_dialog_content.dart';
+import 'package:app_clinica_estetica/core/widgets/states/states.dart';
+import 'package:app_clinica_estetica/features/auth/data/auth_service.dart';
 
 class AdminAgendamentosPage extends StatefulWidget {
   const AdminAgendamentosPage({super.key});
@@ -35,6 +38,7 @@ class _AdminAgendamentosPageState extends State<AdminAgendamentosPage> {
   List<Map<String, dynamic>> _professionals = [];
   List<Map<String, dynamic>> _appointments = [];
   bool _isLoadingAppts = true;
+  Object? _loadError;
   bool _isCalendarExpanded = false;
   bool _isGridView = false;
   bool _isMonthlyView = false;
@@ -128,7 +132,10 @@ class _AdminAgendamentosPageState extends State<AdminAgendamentosPage> {
   }
 
   Future<void> _loadAppointments() async {
-    setState(() => _isLoadingAppts = true);
+    setState(() {
+      _isLoadingAppts = true;
+      _loadError = null;
+    });
     try {
       // Carregar caixa ativo
       final activeCaixa = await _caixaRepo.getActiveCaixa();
@@ -170,7 +177,12 @@ class _AdminAgendamentosPageState extends State<AdminAgendamentosPage> {
       });
     } catch (e) {
       debugPrint('Erro ao carregar agendamentos: $e');
-      setState(() => _isLoadingAppts = false);
+      if (mounted) {
+        setState(() {
+          _loadError = e;
+          _isLoadingAppts = false;
+        });
+      }
     }
   }
 
@@ -243,8 +255,21 @@ class _AdminAgendamentosPageState extends State<AdminAgendamentosPage> {
           return;
         }
 
+        // Lê o teto de desconto configurado pela clínica.
+        final configResp = await _supabase
+            .from('configuracoes_clinica')
+            .select('desconto_maximo_percentual')
+            .limit(1)
+            .maybeSingle();
+        final double descontoMaximo =
+            (configResp?['desconto_maximo_percentual'] as num?)?.toDouble() ?? 100;
+
         // Precisa pagar (ou concluir sem ter pago ainda)
-        final result = await _showPaymentDialog(appointment);
+        final result = await showPaymentDialog(
+          context: context,
+          appointment: appointment,
+          descontoMaximoPercentual: descontoMaximo,
+        );
         if (result == null) return; // Cancelou
         paymentData = result;
       }
@@ -289,6 +314,13 @@ class _AdminAgendamentosPageState extends State<AdminAgendamentosPage> {
           updates['pago'] = true;
           updates['data_pagamento'] = DateTime.now().toUtc().toIso8601String();
         }
+      }
+
+      // Auditoria de desconto: registra quem aplicou e quando, sempre que houver desconto.
+      if ((paymentData['desconto_valor'] as num?) != null &&
+          (paymentData['desconto_valor'] as num) > 0) {
+        updates['desconto_aplicado_por'] = AuthService.currentUserId;
+        updates['desconto_aplicado_em'] = DateTime.now().toUtc().toIso8601String();
       }
 
       // Vincular ao caixa ativo se houver pagamento e não for nulo
@@ -737,51 +769,45 @@ class _AdminAgendamentosPageState extends State<AdminAgendamentosPage> {
             ),
           ];
         },
-        body: _isLoadingAppts
-            ? Center(child: CircularProgressIndicator(color: primaryGreen))
-            : _appointments.isEmpty
-                ? RefreshIndicator(
-                    onRefresh: _loadAppointments,
-                    color: primaryGreen,
-                    child: SingleChildScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      child: Container(
-                        height: MediaQuery.of(context).size.height * 0.5,
-                        alignment: Alignment.center,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.event_busy, size: 64, color: primaryGreen.withOpacity(0.2)),
-                            const SizedBox(height: 16),
-                            Text(
-                              'Nenhum agendamento para este dia.',
-                              style: TextStyle(color: primaryGreen.withOpacity(0.5)),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  )
-                : RefreshIndicator(
-                    onRefresh: _loadAppointments,
-                    color: primaryGreen,
-                    child: _isMonthlyView
-                        ? _buildMonthlyGroupedList()
-                        : (_isGridView 
-                            ? _buildGridView()
-                            : ListView.builder(
-                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                itemCount: _appointments.length,
-                                itemBuilder: (context, index) {
-                                  final appt = _appointments[index];
-                                  return _buildAppointmentCard(
-                                    appt: appt,
-                                    isPast: DateTime.parse(appt['data_hora']).isBefore(DateTime.now()),
-                                  );
-                                },
-                              )),
-                  ),
+        body: RefreshIndicator(
+          onRefresh: _loadAppointments,
+          color: primaryGreen,
+          child: AsyncStateBuilder<List<Map<String, dynamic>>>(
+            isLoading: _isLoadingAppts,
+            error: _loadError,
+            data: _appointments,
+            isEmpty: (list) => list.isEmpty,
+            emptyMessage: _isMonthlyView
+                ? 'Nenhum agendamento neste mês.'
+                : 'Nenhum agendamento para este dia.',
+            emptyIcon: Icons.event_busy,
+            emptyAction: ElevatedButton.icon(
+              onPressed: () => context
+                  .push('/admin/agendamentos/novo')
+                  .then((_) => _loadAppointments()),
+              icon: const Icon(Icons.add),
+              label: const Text('Novo agendamento'),
+            ),
+            loadingVariant: LoadingVariant.listSkeleton,
+            onRetry: _loadAppointments,
+            builder: (ctx, list) => _isMonthlyView
+                ? _buildMonthlyGroupedList()
+                : (_isGridView
+                    ? _buildGridView()
+                    : ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        itemCount: list.length,
+                        itemBuilder: (context, index) {
+                          final appt = list[index];
+                          return _buildAppointmentCard(
+                            appt: appt,
+                            isPast: DateTime.parse(appt['data_hora']).isBefore(DateTime.now()),
+                          );
+                        },
+                      )),
+          ),
+        ),
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => context.push('/admin/agendamentos/novo').then((_) => _loadAppointments()),
@@ -1918,133 +1944,6 @@ class _AdminAgendamentosPageState extends State<AdminAgendamentosPage> {
     );
   }
 
-  Future<Map<String, dynamic>?> _showPaymentDialog(Map<String, dynamic> appointment) async {
-    double valor = (appointment['valor_total'] as num?)?.toDouble() ?? 
-                   (appointment['servicos']?['preco'] as num?)?.toDouble() ?? 0;
-    String formaPagamento = appointment['forma_pagamento'] ?? 'dinheiro';
-    int parcelas = appointment['parcelas'] ?? 1;
-    String? convenioNome = appointment['convenio_nome'];
-    final valorController = TextEditingController(text: valor.toStringAsFixed(2).replaceAll('.', ','));
-    final convenioController = TextEditingController(text: convenioNome);
-    final observacoesController = TextEditingController(text: appointment['observacoes'] ?? '');
-
-    return await showDialog<Map<String, dynamic>>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
-          title: Text('Finalizar Atendimento', style: TextStyle(fontWeight: FontWeight.bold, color: primaryGreen)),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Confirme os dados do pagamento:', style: TextStyle(fontSize: 14, color: Colors.black54)),
-                const SizedBox(height: 20),
-                TextField(
-                  controller: valorController,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: 'Valor Total',
-                    prefixText: 'R\$ ',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Text('Forma de Pagamento', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  initialValue: formaPagamento,
-                  decoration: InputDecoration(
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  items: [
-                    DropdownMenuItem(value: 'dinheiro', child: Text(StringUtils.toTitleCase('Dinheiro'))),
-                    DropdownMenuItem(value: 'pix', child: Text(StringUtils.toTitleCase('PIX'))),
-                    DropdownMenuItem(value: 'cartao_credito', child: Text(StringUtils.toTitleCase('Cartão de Crédito'))),
-                    DropdownMenuItem(value: 'cartao_debito', child: Text(StringUtils.toTitleCase('Cartão de Débito'))),
-                    DropdownMenuItem(value: 'convenio', child: Text(StringUtils.toTitleCase('Convênio'))),
-                  ],
-                  onChanged: (val) {
-                    setState(() {
-                      formaPagamento = val!;
-                      if (formaPagamento != 'cartao_credito') {
-                        parcelas = 1;
-                      }
-                    });
-                  },
-                ),
-                if (formaPagamento == 'cartao_credito') ...[
-                  const SizedBox(height: 20),
-                  Text('Parcelamento', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<int>(
-                    initialValue: parcelas,
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                    ),
-                    items: List.generate(18, (index) => index + 1)
-                        .map((p) => DropdownMenuItem(
-                              value: p,
-                              child: Text(p == 1 ? 'À Vista (1x)' : 'Parcelado ($p x)'),
-                            ))
-                        .toList(),
-                    onChanged: (val) => setState(() => parcelas = val!),
-                  ),
-                ],
-                if (formaPagamento == 'convenio') ...[
-                  const SizedBox(height: 20),
-                  TextField(
-                    controller: convenioController,
-                    decoration: InputDecoration(
-                      labelText: 'Nome do Convênio',
-                      hintText: 'Ex: Unimed, Amil...',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                TextField(
-                  controller: observacoesController,
-                  maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: 'Observações',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(
-                StringUtils.toTitleCase('Cancelar'), 
-                style: AppButtonStyles.cancelTextStyle(),
-              ),
-            ),
-              ElevatedButton(
-                onPressed: () {
-                  final double finalValor = double.tryParse(valorController.text.replaceAll(',', '.')) ?? valor;
-                  Navigator.pop(context, {
-                    'valor_total': finalValor,
-                    'forma_pagamento': formaPagamento,
-                    'parcelas': parcelas,
-                    'convenio_nome': formaPagamento == 'convenio' ? convenioController.text : null,
-                    'observacoes': observacoesController.text,
-                  });
-                },
-                style: AppButtonStyles.primary(),
-                child: Text(StringUtils.toTitleCase('confirmar e finalizar')),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Future<void> _marcarComoNaoPago(Map<String, dynamic> appointment) async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -2173,7 +2072,11 @@ class _AdminAgendamentosPageState extends State<AdminAgendamentosPage> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: Text(StringUtils.toTitleCase('Cancelar'))),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              style: AppButtonStyles.cancelButtonStyle(),
+              child: Text('Cancelar', style: AppButtonStyles.cancelTextStyle()),
+            ),
           ],
         ),
       );

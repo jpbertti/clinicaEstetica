@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:app_clinica_estetica/core/data/models/pacote_template_model.dart';
 import 'package:app_clinica_estetica/core/data/models/profile_model.dart';
+import 'package:app_clinica_estetica/core/widgets/states/states.dart';
 
 class AgendamentoPage extends StatefulWidget {
   final ServiceModel? service;
@@ -533,26 +534,23 @@ class _AgendamentoPageState extends State<AgendamentoPage> with SingleTickerProv
                     _construirTituloSecao('Horários', AppColors.primary),
                     const SizedBox(height: 16),
                     _isLoadingTimes
-                        ? const Center(
-                            child: Padding(
-                              padding: EdgeInsets.all(20.0),
-                              child: CircularProgressIndicator(color: AppColors.accent),
-                            ),
+                        ? const SizedBox(
+                            height: 120,
+                            child: LoadingState(),
                           )
                         : _timeSlots.isEmpty
-                            ? Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 24.0),
-                                  child: Text(
-                                    _selectedProfessional == null
-                                        ? 'Selecione um profissional para ver horários'
-                                        : 'Nenhum horário disponível para esta data.',
-                                    textAlign: TextAlign.center,
-                                    style: GoogleFonts.manrope(
-                                      fontSize: 16,
-                                      color: Colors.grey.withOpacity(0.5),
-                                    ),
-                                  ),
+                            ? SizedBox(
+                                height: 200,
+                                child: EmptyState(
+                                  icon: _selectedProfessional == null
+                                      ? Icons.person_search_outlined
+                                      : Icons.schedule_outlined,
+                                  message: _selectedProfessional == null
+                                      ? 'Selecione um profissional'
+                                      : 'Nenhum horário disponível',
+                                  secondaryMessage: _selectedProfessional == null
+                                      ? 'Escolha um profissional acima para ver os horários disponíveis.'
+                                      : 'Tente outra data ou outro profissional.',
                                 ),
                               )
                             : GridView.builder(
@@ -665,12 +663,16 @@ class _AgendamentoPageState extends State<AgendamentoPage> with SingleTickerProv
 
   Widget _buildProfessionalSelectionHorizontal() {
     if (_isLoadingProfs) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.accent));
+      return const SizedBox(height: 200, child: LoadingState());
     }
     if (_professionals.isEmpty) {
-      return Text(
-        'Nenhum profissional disponível.',
-        style: GoogleFonts.manrope(color: AppColors.textLight),
+      return SizedBox(
+        height: 200,
+        child: EmptyState(
+          icon: Icons.person_off_outlined,
+          message: 'Nenhum profissional disponível',
+          secondaryMessage: 'Tente outra data ou entre em contato com a clínica.',
+        ),
       );
     }
 
@@ -711,7 +713,7 @@ class _AgendamentoPageState extends State<AgendamentoPage> with SingleTickerProv
                         ),
                       ),
                       child: CircleAvatar(
-                        radius: 44,
+                        radius: 34,
                         backgroundColor: Colors.grey.shade100,
                         backgroundImage: prof.avatarUrl != null
                             ? NetworkImage(prof.avatarUrl!)

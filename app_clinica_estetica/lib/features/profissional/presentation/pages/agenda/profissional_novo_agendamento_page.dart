@@ -25,17 +25,17 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
   late final _packageRepo = SupabasePackageRepository(Supabase.instance.client);
 
   int _currentStep = 0; // 0: Procedimento, 1: Cliente
-  
+
   // State Step 0
   List<ServiceModel> _services = [];
   List<PacoteTemplateModel> _packages = [];
   bool _isLoadingProcedures = true;
   String _procedureSearch = '';
-  
+
   ServiceModel? _selectedService;
   PacoteTemplateModel? _selectedPackage;
 
-  // New state to store professional profile
+  // Perfil do profissional logado — enviado ao /agendamento como profissional pré-selecionado.
   ProfileModel? _profProfile;
 
   // State Step 1
@@ -54,7 +54,7 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
   Future<void> _loadProfessionalProfile() async {
     final userId = AuthService.currentUserId;
     if (userId == null) return;
-    
+
     try {
       final response = await _supabase.from('perfis').select().eq('id', userId).single();
       setState(() {
@@ -65,12 +65,6 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
     }
   }
 
-
-  @override
-  void dispose() {
-    super.dispose();
-  }
-
   Future<void> _loadProcedures() async {
     setState(() => _isLoadingProcedures = true);
     try {
@@ -79,7 +73,7 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
 
       final services = await _serviceRepo.getServicesByProfessional(professionalId);
       final packages = await _packageRepo.getTemplatesByProfessional(professionalId);
-      
+
       setState(() {
         _services = services;
         _packages = packages.where((p) => p.ativo).toList();
@@ -101,7 +95,7 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
           .ilike('nome_completo', '%$_clientSearch%')
           .order('nome_completo')
           .limit(20);
-      
+
       setState(() {
         _clients = List<Map<String, dynamic>>.from(response);
         _isLoadingClients = false;
@@ -116,7 +110,7 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
     if (_currentStep == 0) {
       if (_selectedService == null && _selectedPackage == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Selecione um dos seus serviços ou pacotes')),
+          const SnackBar(content: Text('Selecione um serviço ou pacote')),
         );
         return;
       }
@@ -129,8 +123,8 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
         );
         return;
       }
-      
-      // Final step: Navigate to AgendamentoPage with pre-selected professional
+
+      // Final step: navega para AgendamentoPage com o profissional logado pré-selecionado.
       context.push(
         '/agendamento',
         extra: {
@@ -155,8 +149,8 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
       },
       child: Scaffold(
         backgroundColor: AppColors.background,
-        appBar: const ProfissionalAppBar(
-          title: 'Novo Agendamento',
+        appBar: ProfissionalAppBar(
+          title: _currentStep == 0 ? 'Selecionar o procedimento' : 'Selecionar o cliente',
           showBackButton: true,
         ),
         body: Column(
@@ -164,7 +158,7 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
             // Progress Indicator
             LinearProgressIndicator(
               value: (_currentStep + 1) / 2,
-              backgroundColor: AppColors.primary.withOpacity(0.1),
+              backgroundColor: AppColors.primary.withValues(alpha: 0.1),
               valueColor: const AlwaysStoppedAnimation<Color>(AppColors.primary),
             ),
             Expanded(
@@ -189,9 +183,8 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
                             'Voltar',
                             style: TextStyle(
                               color: AppColors.accent,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.bold,
                               fontSize: 16,
-                              letterSpacing: 0.5,
                             ),
                           ),
                         ),
@@ -213,11 +206,10 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            _currentStep == 0 ? 'Próximo: selecionar cliente' : 'Finalizar seleção',
+                            _currentStep == 0 ? 'Próximo: Selecionar Cliente' : 'Agendar',
                             style: const TextStyle(
                               fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.2,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
                         ],
@@ -234,138 +226,122 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
   }
 
   Widget _buildProcedureStep() {
+    final filteredServices = _services
+        .where((s) => s.nome.toLowerCase().contains(_procedureSearch.toLowerCase()))
+        .toList();
+    final filteredPackages = _packages
+        .where((p) => p.titulo.toLowerCase().contains(_procedureSearch.toLowerCase()))
+        .toList();
+
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.all(16.0),
-          child: TextField(
-            onChanged: (val) => setState(() => _procedureSearch = val),
-            decoration: InputDecoration(
-              hintText: 'Pesquisar procedimento...',
-              prefixIcon: const Icon(Icons.search),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              contentPadding: const EdgeInsets.symmetric(vertical: 0),
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: TextField(
+              onChanged: (val) => setState(() => _procedureSearch = val),
+              style: const TextStyle(color: Color(0xFF305F47), fontFamily: 'Inter'),
+              decoration: const InputDecoration(
+                hintText: 'Buscar serviço ou pacote...',
+                hintStyle: TextStyle(color: Color(0xFF305F47), fontFamily: 'Playfair Display', fontSize: 13),
+                prefixIcon: Icon(Icons.search, color: Color(0xFF305F47)),
+                border: InputBorder.none,
+                contentPadding: EdgeInsets.symmetric(vertical: 15),
+              ),
             ),
           ),
         ),
         Expanded(
           child: _isLoadingProcedures
               ? const Center(child: CircularProgressIndicator())
-              : RefreshIndicator(
-                  onRefresh: _loadProcedures,
-                  child: ListView(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    children: [
-                      if (_services.isNotEmpty) ...[
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 8.0),
-                          child: Text('SERVIÇOS', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.textLight, letterSpacing: 1.2)),
-                        ),
-                        ..._services
-                            .where((s) => s.nome.toLowerCase().contains(_procedureSearch.toLowerCase()))
-                            .map((s) => _buildProcedureCard(s, null)),
-                      ],
-                      if (_packages.isNotEmpty) ...[
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 8.0),
-                          child: Text('PACOTES', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.textLight, letterSpacing: 1.2)),
-                        ),
-                        ..._packages
-                            .where((p) => p.titulo.toLowerCase().contains(_procedureSearch.toLowerCase()))
-                            .map((p) => _buildProcedureCard(null, p)),
-                      ],
-                      if (_services.isEmpty && _packages.isEmpty)
-                        const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(32.0),
-                            child: Text('Nenhum procedimento disponível para você.'),
-                          ),
-                        ),
+              : ListView(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    if (filteredServices.isNotEmpty) ...[
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8.0),
+                        child: Text('Serviços', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.accent)),
+                      ),
+                      ...filteredServices.map((s) => _buildSelectionCard(
+                            title: s.nome,
+                            subtitle: NumberFormat.simpleCurrency(locale: 'pt_BR').format(s.preco),
+                            isSelected: _selectedService?.id == s.id,
+                            imageUrl: s.imagemUrl,
+                            onTap: () => setState(() {
+                              _selectedService = s;
+                              _selectedPackage = null;
+                            }),
+                          )),
                     ],
-                  ),
+                    if (filteredPackages.isNotEmpty) ...[
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8.0),
+                        child: Text('Pacotes', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.accent)),
+                      ),
+                      ...filteredPackages.map((p) => _buildSelectionCard(
+                            title: p.titulo,
+                            subtitle: '${p.quantidadeSessoes} sessões',
+                            isSelected: _selectedPackage?.id == p.id,
+                            imageUrl: p.imagemUrl,
+                            onTap: () => setState(() {
+                              _selectedPackage = p;
+                              _selectedService = null;
+                            }),
+                          )),
+                    ],
+                  ],
                 ),
         ),
       ],
     );
   }
 
-  Widget _buildProcedureCard(ServiceModel? service, PacoteTemplateModel? package) {
-    final isSelected = (service != null && _selectedService?.id == service.id) ||
-                       (package != null && _selectedPackage?.id == package.id);
-    
-    final title = service?.nome ?? package?.titulo ?? '';
-    final sub = service != null ? 'Serviço • ${NumberFormat.simpleCurrency(locale: 'pt_BR').format(service.preco)}' : 'Pacote';
-
-    return GestureDetector(
-      onTap: () {
-        setState(() {
-          if (service != null) {
-            _selectedService = service;
-            _selectedPackage = null;
-          } else {
-            _selectedPackage = package;
-            _selectedService = null;
-          }
-        });
-      },
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: isSelected ? AppColors.primary.withOpacity(0.05) : Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isSelected ? AppColors.primary : AppColors.primary.withOpacity(0.1),
-            width: isSelected ? 2 : 1,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 48, height: 48,
-              decoration: BoxDecoration(
-                color: AppColors.primary.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(service != null ? Icons.spa : Icons.inventory_2, color: AppColors.primary),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, letterSpacing: -0.2)),
-                  Text(sub, style: const TextStyle(color: AppColors.textLight, fontSize: 13)),
-                ],
-              ),
-            ),
-            if (isSelected) const Icon(Icons.check_circle, color: AppColors.primary),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildClientStep() {
     return Column(
       children: [
-         Padding(
+        Padding(
           padding: const EdgeInsets.all(16.0),
-          child: TextField(
-            onChanged: (val) {
-              _clientSearch = val;
-              _loadClients();
-            },
-            decoration: InputDecoration(
-              hintText: 'Pesquisar nome do cliente...',
-              prefixIcon: const Icon(Icons.search),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              contentPadding: const EdgeInsets.symmetric(vertical: 0),
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: TextField(
+              onChanged: (val) {
+                _clientSearch = val;
+                _loadClients();
+              },
+              style: const TextStyle(color: Color(0xFF305F47), fontFamily: 'Inter'),
+              decoration: const InputDecoration(
+                hintText: 'Buscar cliente por nome...',
+                hintStyle: TextStyle(color: Color(0xFF305F47), fontFamily: 'Playfair Display', fontSize: 13),
+                prefixIcon: Icon(Icons.search, color: Color(0xFF305F47)),
+                border: InputBorder.none,
+                contentPadding: EdgeInsets.symmetric(vertical: 15),
+              ),
             ),
           ),
         ),
         Expanded(
-          child: _isLoadingClients
+          child: _isLoadingClients && _clients.isEmpty
               ? const Center(child: CircularProgressIndicator())
               : ListView.builder(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -373,44 +349,108 @@ class _ProfissionalNovoAgendamentoPageState extends State<ProfissionalNovoAgenda
                   itemBuilder: (context, index) {
                     final client = _clients[index];
                     final isSelected = _selectedClient?['id'] == client['id'];
-                    return GestureDetector(
+                    return _buildSelectionCard(
+                      title: client['nome_completo'] ?? 'Sem nome',
+                      subtitle: '${client['email'] ?? 'N/A'}\n${client['telefone'] ?? 'Sem telefone'}',
+                      isSelected: isSelected,
                       onTap: () => setState(() => _selectedClient = client),
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: isSelected ? AppColors.primary.withOpacity(0.05) : Colors.white,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: isSelected ? AppColors.primary : AppColors.primary.withOpacity(0.1),
-                            width: isSelected ? 2 : 1,
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            CircleAvatar(
-                              backgroundImage: client['avatar_url'] != null ? NetworkImage(client['avatar_url']) : null,
-                              child: client['avatar_url'] == null ? const Icon(Icons.person) : null,
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(client['nome_completo'], style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-                                  Text(client['email'] ?? '', style: const TextStyle(fontSize: 12, color: AppColors.textLight)),
-                                ],
-                              ),
-                            ),
-                            if (isSelected) const Icon(Icons.check_circle, color: AppColors.primary),
-                          ],
-                        ),
-                      ),
+                      avatarUrl: client['avatar_url'],
+                      isClient: true,
                     );
                   },
                 ),
         ),
       ],
+    );
+  }
+
+  Widget _buildSelectionCard({
+    required String title,
+    required String subtitle,
+    required bool isSelected,
+    required VoidCallback onTap,
+    String? avatarUrl,
+    String? imageUrl,
+    bool isClient = false,
+  }) {
+    final Color selectedBorderColor = const Color(0xFFC7A46B);
+    final Color selectedBgColor = selectedBorderColor.withOpacity(0.05);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: isSelected ? selectedBgColor : Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.03),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+        border: Border.all(
+          color: isSelected ? selectedBorderColor : Colors.transparent,
+          width: 1.5,
+        ),
+      ),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        onTap: onTap,
+        leading: Container(
+          width: 50,
+          height: 50,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.05),
+                blurRadius: 5,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: avatarUrl != null
+                ? Image.network(avatarUrl, fit: BoxFit.cover)
+                : imageUrl != null
+                    ? Image.network(imageUrl, fit: BoxFit.cover)
+                    : Container(
+                        color: (isClient ? const Color(0xFF305F47) : AppColors.primary).withOpacity(0.1),
+                        child: Icon(
+                          isClient ? Icons.person : Icons.spa_rounded,
+                          color: isClient ? const Color(0xFF305F47) : AppColors.primary,
+                        ),
+                      ),
+          ),
+        ),
+        title: Text(
+          title,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontFamily: 'Playfair Display',
+            color: isClient ? const Color(0xFF305F47) : AppColors.primary,
+            fontSize: 17,
+          ),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4.0),
+          child: Text(
+            subtitle,
+            style: TextStyle(
+              color: Colors.grey[600],
+              fontSize: 12,
+              height: 1.4,
+              fontFamily: 'Inter',
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.visible,
+          ),
+        ),
+        trailing: isSelected
+            ? const Icon(Icons.check_circle, color: Color(0xFF305F47), size: 28)
+            : Icon(Icons.radio_button_off, color: Colors.grey[300], size: 28),
+      ),
     );
   }
 }

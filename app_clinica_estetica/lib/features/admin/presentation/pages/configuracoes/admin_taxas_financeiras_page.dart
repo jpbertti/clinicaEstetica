@@ -51,6 +51,7 @@ class _AdminTaxasFinanceirasPageState extends State<AdminTaxasFinanceirasPage> {
   final TextEditingController _creditoController = TextEditingController();
   final TextEditingController _parceladoController = TextEditingController();
   final TextEditingController _pixController = TextEditingController();
+  final TextEditingController _descontoMaximoController = TextEditingController();
 
   @override
   void initState() {
@@ -64,6 +65,7 @@ class _AdminTaxasFinanceirasPageState extends State<AdminTaxasFinanceirasPage> {
     _creditoController.dispose();
     _parceladoController.dispose();
     _pixController.dispose();
+    _descontoMaximoController.dispose();
     super.dispose();
   }
 
@@ -77,6 +79,7 @@ class _AdminTaxasFinanceirasPageState extends State<AdminTaxasFinanceirasPage> {
           _creditoController.text = ((response['taxa_credito'] as num?) ?? 0).toStringAsFixed(2).replaceAll('.', ',');
           _parceladoController.text = ((response['taxa_credito_parcelado'] as num?) ?? 0).toStringAsFixed(2).replaceAll('.', ',');
           _pixController.text = ((response['taxa_pix'] as num?) ?? 0).toStringAsFixed(2).replaceAll('.', ',');
+          _descontoMaximoController.text = ((response['desconto_maximo_percentual'] as num?) ?? 100).toStringAsFixed(2).replaceAll('.', ',');
         });
       }
     } catch (e) {
@@ -101,15 +104,19 @@ class _AdminTaxasFinanceirasPageState extends State<AdminTaxasFinanceirasPage> {
       final double credito = double.tryParse(_creditoController.text.replaceAll(',', '.')) ?? 0;
       final double parcelado = double.tryParse(_parceladoController.text.replaceAll(',', '.')) ?? 0;
       final double pix = double.tryParse(_pixController.text.replaceAll(',', '.')) ?? 0;
+      final double descontoMaximo =
+          (double.tryParse(_descontoMaximoController.text.replaceAll(',', '.')) ?? 100)
+              .clamp(0, 100);
 
       // Buscar valores antigos ANTES do update
       final oldData = await _supabase.from('configuracoes_clinica').select().eq('id', _configId!).single();
-      
+
       await _supabase.from('configuracoes_clinica').update({
         'taxa_debito': debito,
         'taxa_credito': credito,
         'taxa_credito_parcelado': parcelado,
         'taxa_pix': pix,
+        'desconto_maximo_percentual': descontoMaximo,
       }).eq('id', _configId!);
 
       await AppConfig.loadConfig();
@@ -136,6 +143,7 @@ class _AdminTaxasFinanceirasPageState extends State<AdminTaxasFinanceirasPage> {
       addChange('Taxa Crédito', oldData['taxa_credito'], credito);
       addChange('Taxa Parcelado', oldData['taxa_credito_parcelado'], parcelado);
       addChange('Taxa PIX', oldData['taxa_pix'], pix);
+      addChange('Desconto máximo', oldData['desconto_maximo_percentual'], descontoMaximo);
       
       if (structuredChanges.isNotEmpty) {
         descChanges = descChanges.substring(0, descChanges.length - 2); // Remove last comma
@@ -231,6 +239,28 @@ class _AdminTaxasFinanceirasPageState extends State<AdminTaxasFinanceirasPage> {
                   label: 'Taxa PIX',
                   controller: _pixController,
                   icon: Icons.pix_rounded,
+                  goldColor: goldColor,
+                ),
+              ],
+            ),
+            const SizedBox(height: 32),
+            _buildSection(
+              title: 'Desconto em agendamentos',
+              primaryColor: primaryColor,
+              goldColor: goldColor,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Limite máximo permitido para descontos aplicados por admin ou profissional. '
+                    'Use 100% para não restringir.',
+                    style: TextStyle(fontSize: 12, color: Colors.black54, height: 1.4),
+                  ),
+                ),
+                _buildTaxInput(
+                  label: 'Desconto máximo permitido',
+                  controller: _descontoMaximoController,
+                  icon: Icons.percent_rounded,
                   goldColor: goldColor,
                 ),
               ],

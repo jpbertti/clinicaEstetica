@@ -7,6 +7,7 @@ import 'package:app_clinica_estetica/features/admin/presentation/pages/dashboard
 import 'package:app_clinica_estetica/core/data/repositories/dashboard_repository.dart';
 import 'package:app_clinica_estetica/core/theme/app_colors.dart';
 import 'package:app_clinica_estetica/core/theme/app_text_styles.dart';
+import 'package:app_clinica_estetica/core/responsive/responsive.dart';
 
 class AdminShellPage extends StatefulWidget {
   final Widget child;
@@ -188,7 +189,12 @@ class _AdminDrawer extends StatelessWidget {
     final String userName = AuthService.currentUserNome ?? 'Dr. Julianne Smith';
 
     return Drawer(
-      width: 300,
+      width: context.responsive(
+        mobileSmall: context.screenW * 0.85,
+        mobile: 300.0,
+        tablet: 320.0,
+        desktop: 320.0,
+      ),
       backgroundColor: bgColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.zero,

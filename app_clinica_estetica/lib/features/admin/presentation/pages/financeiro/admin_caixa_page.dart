@@ -11,6 +11,7 @@ import 'package:app_clinica_estetica/core/theme/app_colors.dart';
 import 'package:app_clinica_estetica/core/theme/app_button_styles.dart';
 import 'package:app_clinica_estetica/core/utils/string_utils.dart';
 import 'package:app_clinica_estetica/core/theme/app_text_styles.dart';
+import 'package:app_clinica_estetica/core/widgets/payment_dialog_content.dart';
 
 class CurrencyInputFormatter extends TextInputFormatter {
   @override
@@ -657,13 +658,16 @@ class _AdminCaixaPageState extends State<AdminCaixaPage> {
                 itemBuilder: (context, index) {
                   final t = transacoes[index];
                   final isConta = t.containsKey('titulo');
-                  final servico = isConta ? t['titulo'] : (t['servicos']?['nome'] ?? 'Serviço');
-                  final subTitle = isConta ? t['descricao'] : 'Cli: ${t['cliente']?['nome_completo'] ?? 'N/A'}';
-                  final detailInfo = isConta ? 'Venda de produto' : 'Prof: ${t['profissional']?['nome_completo'] ?? 'N/A'}';
-                  
+                  final nomeItem = isConta ? (t['titulo'] ?? 'Produto') : (t['servicos']?['nome'] ?? 'Serviço');
+                  final profNome = t['profissional']?['nome_completo'] ?? '—';
+                  final clienteNome = t['cliente']?['nome_completo'] ?? '—';
+
                   final dataStr = isConta ? (t['data_pagamento'] ?? t['created_at']) : t['data_hora'];
                   final data = dataStr != null ? DateTime.parse(dataStr).toLocal() : DateTime.now();
                   final valor = ((isConta ? t['valor'] : t['valor_total']) as num?)?.toDouble() ?? 0.0;
+
+                  final labelTipo = isConta ? 'VENDA' : 'AGENDA';
+                  final labelItem = isConta ? 'PRODUTO' : 'PROCEDIMENTO';
 
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -674,71 +678,35 @@ class _AdminCaixaPageState extends State<AdminCaixaPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: isConta ? Colors.orange.shade100 : Colors.blue.shade100,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      isConta ? 'Venda' : 'Agenda',
-                                      style: TextStyle(fontSize: 9,
-                                        fontWeight: FontWeight.w800,
-                                        color: isConta ? Colors.orange.shade900 : Colors.blue.shade900,
-                                      ),
-                                    ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: isConta ? Colors.orange.shade100 : Colors.blue.shade100,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  labelTipo,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: isConta ? Colors.orange.shade900 : Colors.blue.shade900,
+                                    letterSpacing: 0.5,
                                   ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      servico.toString(),
-                                      style: TextStyle(fontWeight: FontWeight.bold,
-                                        fontSize: 13,
-                                        color: AppColors.primary,
-                                      ),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                detailInfo,
-                                style: TextStyle(fontSize: 11, color: Colors.black87),
-                              ),
-                              Text(
-                                subTitle.toString(),
-                                style: TextStyle(fontSize: 11, color: Colors.black54),
-                              ),
+                              const SizedBox(height: 6),
+                              _DetailLine(label: labelItem, value: nomeItem.toString()),
+                              _DetailLine(label: 'PROF', value: profNome.toString()),
+                              _DetailLine(label: 'CLIENTE', value: clienteNome.toString()),
+                              _DetailLine(label: 'VALOR', value: _currencyFormat.format(valor)),
+                              _DetailLine(label: 'DATA', value: DateFormat('dd/MM/yy').format(data)),
+                              _DetailLine(label: 'HORA', value: DateFormat('HH:mm').format(data)),
                             ],
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              _currencyFormat.format(valor),
-                              style: TextStyle(fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                                color: Colors.black87,
-                              ),
-                            ),
-                            Text(
-                              DateFormat('dd/MM/yy').format(data),
-                              style: TextStyle(fontSize: 10, color: Colors.black45),
-                            ),
-                            Text(
-                              DateFormat('HH:mm').format(data),
-                              style: TextStyle(fontSize: 10, color: Colors.black45),
-                            ),
-                          ],
-                        ),
                         const SizedBox(width: 4),
                         IconButton(
-                          icon: Icon(Icons.edit_outlined, size: 20, color: AppColors.accent),
+                          icon: Icon(Icons.edit_outlined, size: 22, color: AppColors.accent),
                           onPressed: () {
                             Navigator.pop(context);
                             _editTransaction(t);
@@ -764,19 +732,92 @@ class _AdminCaixaPageState extends State<AdminCaixaPage> {
   Future<void> _editTransaction(Map<String, dynamic> transaction) async {
     final id = transaction['id'];
     final isConta = transaction.containsKey('titulo');
-    double currentValor = ( (isConta ? transaction['valor'] : transaction['valor_total']) as num).toDouble();
-    String currentMeio = transaction['forma_pagamento'] ?? 'dinheiro';
-    int currentParcelas = transaction['parcelas'] ?? 1;
 
-    final valorController = TextEditingController(text: _currencyFormat.format(currentValor).replaceAll('R\$\u{00A0}', ''));
+    if (!isConta) {
+      // Agendamento: usa o payment dialog rico (mesma UI da finalização original).
+      await _editAgendamentoPayment(id, transaction);
+      return;
+    }
+
+    // Conta (venda de produto / despesa avulsa): dialog inline simples.
+    await _editContaInline(id, transaction);
+  }
+
+  Future<void> _editAgendamentoPayment(
+    String id,
+    Map<String, dynamic> transaction,
+  ) async {
+    try {
+      // Buscar limite máximo de desconto da config da clínica.
+      final supabase = Supabase.instance.client;
+      final configResp = await supabase
+          .from('configuracoes_clinica')
+          .select('desconto_maximo_percentual')
+          .limit(1)
+          .maybeSingle();
+      final double descontoMaximo =
+          (configResp?['desconto_maximo_percentual'] as num?)?.toDouble() ?? 100;
+
+      // Re-buscar agendamento com join completo (preço do serviço para fallback).
+      final agResp = await supabase
+          .from('agendamentos')
+          .select('*, servicos(*)')
+          .eq('id', id)
+          .single();
+      final appointment = Map<String, dynamic>.from(agResp);
+
+      if (!mounted) return;
+      final result = await showPaymentDialog(
+        context: context,
+        appointment: appointment,
+        descontoMaximoPercentual: descontoMaximo,
+      );
+      if (result == null) return;
+
+      setState(() => _isLoading = true);
+      // Auditoria de desconto: registra quem aplicou e quando.
+      final updates = Map<String, dynamic>.from(result);
+      final descontoR = (updates['desconto_valor'] as num?)?.toDouble() ?? 0;
+      if (descontoR > 0) {
+        updates['desconto_aplicado_por'] = supabase.auth.currentUser?.id;
+        updates['desconto_aplicado_em'] = DateTime.now().toUtc().toIso8601String();
+      } else {
+        updates['desconto_aplicado_por'] = null;
+        updates['desconto_aplicado_em'] = null;
+      }
+
+      await _caixaRepo.updateTransaction(id, updates, true);
+      await _loadCaixaStatus();
+    } catch (e) {
+      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erro ao atualizar pagamento: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _editContaInline(
+    String id,
+    Map<String, dynamic> transaction,
+  ) async {
+    double currentValor = (transaction['valor'] as num).toDouble();
+    String currentMeio = transaction['forma_pagamento'] ?? 'dinheiro';
+
+    final valorController = TextEditingController(
+      text: _currencyFormat.format(currentValor).replaceAll('R\$\u{00A0}', ''),
+    );
     String selectedMeio = currentMeio;
-    int selectedParcelas = currentParcelas;
 
     final result = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: Text('Editar pagamento', style: TextStyle(fontWeight: FontWeight.bold)),
+          title: Text(
+            'Editar pagamento',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -793,7 +834,10 @@ class _AdminCaixaPageState extends State<AdminCaixaPage> {
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
                 value: selectedMeio,
-                decoration: const InputDecoration(labelText: 'Forma de pagamento', border: OutlineInputBorder()),
+                decoration: const InputDecoration(
+                  labelText: 'Forma de pagamento',
+                  border: OutlineInputBorder(),
+                ),
                 items: [
                   DropdownMenuItem(value: 'dinheiro', child: Text(StringUtils.toTitleCase('Dinheiro'))),
                   DropdownMenuItem(value: 'pix', child: Text(StringUtils.toTitleCase('PIX'))),
@@ -805,26 +849,16 @@ class _AdminCaixaPageState extends State<AdminCaixaPage> {
                   if (v != null) setDialogState(() => selectedMeio = v);
                 },
               ),
-              if (selectedMeio == 'cartao_credito') ...[
-                const SizedBox(height: 16),
-                DropdownButtonFormField<int>(
-                  value: selectedParcelas,
-                  decoration: const InputDecoration(labelText: 'Parcelas', border: OutlineInputBorder()),
-                  items: List.generate(18, (i) => i + 1)
-                      .map((p) => DropdownMenuItem(
-                          value: p, child: Text(StringUtils.toTitleCase('$p x'))))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => selectedParcelas = v);
-                  },
-                ),
-              ],
             ],
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context), 
-              child: Text(StringUtils.toTitleCase('Cancelar'), style: AppButtonStyles.cancelTextStyle())
+              onPressed: () => Navigator.pop(context),
+              style: AppButtonStyles.cancelButtonStyle(),
+              child: Text(
+                StringUtils.toTitleCase('Cancelar'),
+                style: AppButtonStyles.cancelTextStyle(),
+              ),
             ),
             ElevatedButton(
               onPressed: () => Navigator.pop(context, true),
@@ -836,29 +870,24 @@ class _AdminCaixaPageState extends State<AdminCaixaPage> {
       ),
     );
 
-    if (result == true) {
-      setState(() => _isLoading = true);
-      try {
-        final newVal = double.tryParse(valorController.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0;
-        
-        if (isConta) {
-          await _caixaRepo.updateTransaction(id, {
-            'valor': newVal,
-            'forma_pagamento': selectedMeio,
-          }, false);
-        } else {
-          await _caixaRepo.updateTransaction(id, {
-            'valor_total': newVal,
-            'forma_pagamento': selectedMeio,
-            'parcelas': selectedMeio == 'cartao_credito' ? selectedParcelas : 1,
-          }, true);
-        }
-        await _loadCaixaStatus(); // Atualiza tudo
-      } catch (e) {
-        setState(() => _isLoading = false);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro ao atualizar: $e')));
-        }
+    if (result != true) return;
+    setState(() => _isLoading = true);
+    try {
+      final newVal = double.tryParse(
+            valorController.text.replaceAll('.', '').replaceAll(',', '.'),
+          ) ??
+          0;
+      await _caixaRepo.updateTransaction(id, {
+        'valor': newVal,
+        'forma_pagamento': selectedMeio,
+      }, false);
+      await _loadCaixaStatus();
+    } catch (e) {
+      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erro ao atualizar: $e')),
+        );
       }
     }
   }
@@ -1090,6 +1119,35 @@ class _AdminCaixaPageState extends State<AdminCaixaPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Linha "LABEL: valor" usada nos itens do modal "Ver detalhes".
+class _DetailLine extends StatelessWidget {
+  final String label;
+  final String value;
+  const _DetailLine({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: RichText(
+        text: TextSpan(
+          style: const TextStyle(fontSize: 12, color: Colors.black87, height: 1.35),
+          children: [
+            TextSpan(
+              text: '$label: ',
+              style: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 0.4),
+            ),
+            TextSpan(
+              text: value,
+              style: const TextStyle(fontWeight: FontWeight.w400),
+            ),
+          ],
+        ),
       ),
     );
   }

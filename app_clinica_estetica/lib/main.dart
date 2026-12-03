@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:app_clinica_estetica/core/app_router.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -13,13 +14,22 @@ import 'package:app_clinica_estetica/core/app_config.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  await dotenv.load(fileName: 'assets/.env');
+  final supabaseUrl = dotenv.env['SUPABASE_URL'];
+  final supabaseAnonKey = dotenv.env['SUPABASE_ANON_KEY'];
+  if (supabaseUrl == null || supabaseUrl.isEmpty ||
+      supabaseAnonKey == null || supabaseAnonKey.isEmpty) {
+    throw Exception(
+      'SUPABASE_URL ou SUPABASE_ANON_KEY não configurados. '
+      'Copie .env.example para .env e preencha as credenciais.',
+    );
+  }
+
   await NotificationService().init();
 
-  // TODO: Substituir pelas suas credenciais do Supabase
   await Supabase.initialize(
-    url: 'https://ympcrqylvawtyahwmhqg.supabase.co',
-    anonKey:
-        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltcGNycXlsdmF3dHlhaHdtaHFnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzM1MzY4MjIsImV4cCI6MjA4OTExMjgyMn0.gQi6L3dOnpj8WpaQC9ymOvnNIkk58kR-3bkOxOKT8Zg',
+    url: supabaseUrl,
+    anonKey: supabaseAnonKey,
   );
 
   await AuthService.initialize();
@@ -173,8 +183,17 @@ class MyApp extends StatelessWidget {
       ],
       locale: const Locale('pt', 'BR'),
       builder: (context, child) {
-        return Material(
-          child: ConnectivityGuard(child: child!),
+        final mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(
+            textScaler: mq.textScaler.clamp(
+              minScaleFactor: 0.9,
+              maxScaleFactor: 1.2,
+            ),
+          ),
+          child: Material(
+            child: ConnectivityGuard(child: child!),
+          ),
         );
       },
     );

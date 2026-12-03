@@ -4,6 +4,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as path;
 import 'package:app_clinica_estetica/features/auth/data/auth_service.dart';
 import 'package:app_clinica_estetica/core/theme/app_colors.dart';
+import 'package:app_clinica_estetica/core/theme/app_button_styles.dart';
 import 'package:app_clinica_estetica/features/profissional/presentation/widgets/profissional_app_bar.dart';
 import 'package:app_clinica_estetica/features/profissional/presentation/widgets/profissional_bottom_nav_bar.dart';
 
@@ -130,11 +131,10 @@ class _ProfissionalPerfilPageState extends State<ProfissionalPerfilPage> {
               Expanded(
                 child: TextButton(
                   onPressed: () => Navigator.pop(context),
+                  style: AppButtonStyles.cancelButtonStyle(),
                   child: Text(
                     'Cancelar',
-                    style: TextStyle(color: goldColor,
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: AppButtonStyles.cancelTextStyle(),
                   ),
                 ),
               ),

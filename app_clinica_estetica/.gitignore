@@ -43,3 +43,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Secrets — credenciais Supabase, etc. Use `.env.example` como template.
+.env
+**/.env

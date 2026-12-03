@@ -108,8 +108,8 @@ class _AdminGerenciadorPacotesPageState extends State<AdminGerenciadorPacotesPag
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            style: AppButtonStyles.small(),
-            child: const Text('Cancelar'),
+            style: AppButtonStyles.cancelButtonStyle(),
+            child: Text('Cancelar', style: AppButtonStyles.cancelTextStyle()),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),

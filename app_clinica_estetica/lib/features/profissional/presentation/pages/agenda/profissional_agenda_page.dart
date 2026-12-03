@@ -10,11 +10,14 @@ import 'package:app_clinica_estetica/core/data/models/notification_model.dart';
 import 'package:app_clinica_estetica/core/data/repositories/supabase_caixa_repository.dart';
 import 'package:app_clinica_estetica/core/data/models/professional_model.dart';
 import 'package:app_clinica_estetica/core/theme/app_colors.dart';
+import 'package:app_clinica_estetica/core/theme/app_button_styles.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:app_clinica_estetica/features/admin/presentation/widgets/admin_reagendamento_modal.dart';
 import 'package:app_clinica_estetica/features/profissional/presentation/pages/shell/profissional_shell_page.dart';
 import 'package:app_clinica_estetica/features/profissional/presentation/widgets/profissional_app_bar.dart';
 import 'package:app_clinica_estetica/features/profissional/presentation/widgets/profissional_bottom_nav_bar.dart';
+import 'package:app_clinica_estetica/core/widgets/payment_dialog_content.dart';
+import 'package:app_clinica_estetica/core/widgets/states/states.dart';
 
 class ProfissionalAgendaPage extends StatefulWidget {
   const ProfissionalAgendaPage({super.key});
@@ -33,6 +36,7 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
 
   List<Map<String, dynamic>> _appointments = [];
   bool _isLoadingAppts = true;
+  Object? _loadError;
   bool _isCalendarExpanded = false;
   bool _isGridView =
       true; // Iniciamos em modo grid por padrão conforme solicitado
@@ -114,7 +118,10 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
   }
 
   Future<void> _loadAppointments() async {
-    setState(() => _isLoadingAppts = true);
+    setState(() {
+      _isLoadingAppts = true;
+      _loadError = null;
+    });
     try {
       final professionalId = AuthService.currentUserId;
       if (professionalId == null) return;
@@ -181,7 +188,12 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
       });
     } catch (e) {
       debugPrint('Erro ao carregar agendamentos: $e');
-      setState(() => _isLoadingAppts = false);
+      if (mounted) {
+        setState(() {
+          _loadError = e;
+          _isLoadingAppts = false;
+        });
+      }
     }
   }
 
@@ -227,7 +239,18 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
           _showOpenCaixaDialog();
           return;
         }
-        final result = await _showPaymentDialog(appointment);
+        final configResp = await _supabase
+            .from('configuracoes_clinica')
+            .select('desconto_maximo_percentual')
+            .limit(1)
+            .maybeSingle();
+        final double descontoMaximo =
+            (configResp?['desconto_maximo_percentual'] as num?)?.toDouble() ?? 100;
+        final result = await showPaymentDialog(
+          context: context,
+          appointment: appointment,
+          descontoMaximoPercentual: descontoMaximo,
+        );
         if (result == null) return;
         paymentData = result;
       }
@@ -267,6 +290,13 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
           updates['pago'] = true;
           updates['data_pagamento'] = DateTime.now().toUtc().toIso8601String();
         }
+      }
+
+      // Auditoria de desconto: registra quem aplicou e quando, sempre que houver desconto.
+      if ((paymentData['desconto_valor'] as num?) != null &&
+          (paymentData['desconto_valor'] as num) > 0) {
+        updates['desconto_aplicado_por'] = AuthService.currentUserId;
+        updates['desconto_aplicado_em'] = DateTime.now().toUtc().toIso8601String();
       }
 
       if ((newStatus == 'concluido' || newStatus == 'pagar') &&
@@ -421,10 +451,8 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: Text(
-              'Cancelar',
-              style: TextStyle(color: accent, fontWeight: FontWeight.bold),
-            ),
+            style: AppButtonStyles.cancelButtonStyle(),
+            child: Text('Cancelar', style: AppButtonStyles.cancelTextStyle()),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(context, true),
@@ -466,198 +494,6 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
     } finally {
       if (mounted) setState(() => _isUpdatingStatus = false);
     }
-  }
-
-  Future<Map<String, dynamic>?> _showPaymentDialog(
-    Map<String, dynamic> appointment,
-  ) async {
-    double valor =
-        (appointment['valor_total'] as num?)?.toDouble() ??
-        (appointment['servicos']?['preco'] as num?)?.toDouble() ??
-        0;
-    String formaPagamento = appointment['forma_pagamento'] ?? 'pix';
-    int parcelas = appointment['parcelas'] ?? 1;
-    String? convenioNome = appointment['convenio_nome'];
-    final valorController = TextEditingController(
-      text: valor.toStringAsFixed(2).replaceAll('.', ','),
-    );
-    final convenioController = TextEditingController(text: convenioNome);
-    final observacoesController = TextEditingController(
-      text: appointment['observacoes'] ?? '',
-    );
-
-    return showDialog<Map<String, dynamic>>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(
-            'Finalizar Atendimento',
-            style: TextStyle(fontWeight: FontWeight.bold, color: primaryGreen),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Confirme os dados do pagamento:',
-                  style: TextStyle(fontSize: 14, color: Colors.black54),
-                ),
-                const SizedBox(height: 20),
-                TextField(
-                  controller: valorController,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: 'Valor Total',
-                    prefixText: 'R\$ ',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  'Forma de Pagamento',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  initialValue: formaPagamento,
-                  decoration: InputDecoration(
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'dinheiro',
-                      child: Text('Dinheiro'),
-                    ),
-                    DropdownMenuItem(value: 'pix', child: Text('PIX')),
-                    DropdownMenuItem(
-                      value: 'cartao_credito',
-                      child: Text('Cartão de Crédito'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'cartao_debito',
-                      child: Text('Cartão de Débito'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'convenio',
-                      child: Text('Convênio'),
-                    ),
-                  ],
-                  onChanged: (val) {
-                    setDialogState(() {
-                      formaPagamento = val!;
-                      if (formaPagamento != 'cartao_credito') parcelas = 1;
-                    });
-                  },
-                ),
-                if (formaPagamento == 'cartao_credito') ...[
-                  const SizedBox(height: 20),
-                  Text(
-                    'Parcelamento',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<int>(
-                    initialValue: parcelas,
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                      ),
-                    ),
-                    items: List.generate(18, (i) => i + 1)
-                        .map(
-                          (p) => DropdownMenuItem(
-                            value: p,
-                            child: Text(
-                              p == 1 ? 'À Vista (1x)' : 'Parcelado ($p x)',
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (val) => setDialogState(() => parcelas = val!),
-                  ),
-                ],
-                if (formaPagamento == 'convenio') ...[
-                  const SizedBox(height: 20),
-                  TextField(
-                    controller: convenioController,
-                    decoration: InputDecoration(
-                      labelText: 'Nome do Convênio',
-                      hintText: 'Ex: Unimed, Amil...',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                TextField(
-                  controller: observacoesController,
-                  maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: 'Observações',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              style: TextButton.styleFrom(
-                splashFactory: NoSplash.splashFactory,
-              ),
-              child: Text(
-                'Cancelar',
-                style: TextStyle(
-                  color: accent,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.8,
-                ),
-              ),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final double finalValor =
-                    double.tryParse(
-                      valorController.text.replaceAll(',', '.'),
-                    ) ??
-                    valor;
-                Navigator.pop(context, {
-                  'valor_total': finalValor,
-                  'forma_pagamento': formaPagamento,
-                  'parcelas': parcelas,
-                  'convenio_nome': formaPagamento == 'convenio'
-                      ? convenioController.text
-                      : null,
-                  'observacoes': observacoesController.text,
-                });
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: primaryGreen,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              child: const Text('Confirmar e Finalizar'),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   void _changeMonth(int offset) {
@@ -983,7 +819,7 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
-                            color: goldColor,
+                            color: primaryGreen,
                             fontFamily: 'Playfair Display',
                           ),
                         ),
@@ -995,64 +831,45 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
             ),
           ];
         },
-        body: _isLoadingAppts
-            ? Center(child: CircularProgressIndicator(color: primaryGreen))
-            : _appointments.isEmpty
-            ? RefreshIndicator(
-                onRefresh: _loadAppointments,
-                color: primaryGreen,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  child: Container(
-                    height: MediaQuery.of(context).size.height * 0.5,
-                    alignment: Alignment.center,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.event_busy,
-                          size: 64,
-                          color: primaryGreen.withOpacity(0.2),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Nenhum agendamento para este dia.',
-                          style: TextStyle(
-                            color: primaryGreen.withOpacity(0.5),
+        body: RefreshIndicator(
+          onRefresh: _loadAppointments,
+          color: primaryGreen,
+          child: AsyncStateBuilder<List<Map<String, dynamic>>>(
+            isLoading: _isLoadingAppts,
+            error: _loadError,
+            data: _appointments,
+            isEmpty: (list) => list.isEmpty,
+            emptyMessage: _isMonthlyView
+                ? 'Nenhum agendamento neste mês.'
+                : 'Nenhum agendamento para este dia.',
+            emptyIcon: Icons.event_busy,
+            loadingVariant: LoadingVariant.listSkeleton,
+            onRetry: _loadAppointments,
+            builder: (ctx, list) => _isMonthlyView
+                ? _buildMonthlyGroupedList()
+                : (_isGridView
+                      ? _buildGridView()
+                      : SingleChildScrollView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 10,
+                            ),
+                            child: ListView.builder(
+                              padding: EdgeInsets.zero,
+                              physics: const NeverScrollableScrollPhysics(),
+                              shrinkWrap: true,
+                              itemCount: list.length,
+                              itemBuilder: (context, index) {
+                                final appt = list[index];
+                                return _buildAppointmentCard(appt: appt);
+                              },
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              )
-            : RefreshIndicator(
-                onRefresh: _loadAppointments,
-                color: primaryGreen,
-                child: _isMonthlyView
-                    ? _buildMonthlyGroupedList()
-                    : (_isGridView
-                          ? _buildGridView()
-                          : SingleChildScrollView(
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 10,
-                                ),
-                                child: ListView.builder(
-                                  padding: EdgeInsets.zero,
-                                  physics: const NeverScrollableScrollPhysics(),
-                                  shrinkWrap: true,
-                                  itemCount: _appointments.length,
-                                  itemBuilder: (context, index) {
-                                    final appt = _appointments[index];
-                                    return _buildAppointmentCard(appt: appt);
-                                  },
-                                ),
-                              ),
-                            )),
-              ),
+                        )),
+          ),
+        ),
       ),
     );
   }
@@ -1955,7 +1772,7 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
                           style: GoogleFonts.manrope(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            color: accent,
+                            color: primaryGreen,
                           ),
                         ),
                       ],
@@ -2357,7 +2174,8 @@ class _ProfissionalAgendaPageState extends State<ProfissionalAgendaPage> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Cancelar'),
+              style: AppButtonStyles.cancelButtonStyle(),
+              child: Text('Cancelar', style: AppButtonStyles.cancelTextStyle()),
             ),
           ],
         ),

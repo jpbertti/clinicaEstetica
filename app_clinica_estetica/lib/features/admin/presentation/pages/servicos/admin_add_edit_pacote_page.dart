@@ -509,10 +509,8 @@ class _AdminAddEditPacotePageState extends State<AdminAddEditPacotePage> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: Text(
-                'Cancelar',
-                style: TextStyle(color: const Color(0xFFC7A36B)),
-              ),
+              style: AppButtonStyles.cancelButtonStyle(),
+              child: Text('Cancelar', style: AppButtonStyles.cancelTextStyle()),
             ),
             ElevatedButton(
               onPressed: saving

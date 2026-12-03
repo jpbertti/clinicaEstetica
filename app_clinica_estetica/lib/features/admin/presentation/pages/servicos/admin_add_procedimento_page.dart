@@ -269,7 +269,11 @@ class _AdminAddProcedimentoPageState extends State<AdminAddProcedimentoPage> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancelar', style: TextStyle(color: _accentColor))),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              style: AppButtonStyles.cancelButtonStyle(),
+              child: Text('Cancelar', style: AppButtonStyles.cancelTextStyle()),
+            ),
             ElevatedButton(
               onPressed: saving ? null : () async {
                 final name = controller.text.trim();
@@ -663,8 +667,8 @@ class _AdminAddProcedimentoPageState extends State<AdminAddProcedimentoPage> {
                           Expanded(
                             child: TextButton(
                               onPressed: _isSaving ? null : () => context.pop(),
-                              style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-                              child: Text('Cancelar', style: TextStyle(fontWeight: FontWeight.bold, color: _accentColor)),
+                              style: AppButtonStyles.cancelButtonStyle(),
+                              child: Text('Cancelar', style: AppButtonStyles.cancelTextStyle()),
                             ),
                           ),
                           const SizedBox(width: 16),

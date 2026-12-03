@@ -205,30 +205,35 @@ class _ProfissionalDetalhesRelatorioPageState
 
   Widget _buildFinancialView(FinancialReport report, FinancialStatement statement, Color green, Color gold) {
     final cf = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
+    // Esta tela é só do profissional — `report.totalRevenue` aqui já é a
+    // COMISSÃO BRUTA dele (e os breakdowns também), por causa do flag
+    // `isProfessionalView=true` setado em getFinancialReport quando há
+    // professionalId. Despesas operacionais da clínica ficam só no admin.
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _sectionTitle('Resumo de Resultados', green),
+      _sectionTitle('Minhas Comissões', green),
       const SizedBox(height: 16),
-      GridView.count(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 2.2, children: [
-        _indicator('Faturamento Bruto', cf.format(report.totalRevenue), AppColors.success),
-        _indicator('Taxas de Cartão', cf.format(report.totalTaxes), AppColors.error),
-        _indicator('Comissões', cf.format(report.totalCommissions), AppColors.warning),
-        _indicator('Lucro Operacional', cf.format(report.operatingProfit), green),
-      ]),
+      GridView.count(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        crossAxisCount: 2,
+        mainAxisSpacing: 12,
+        crossAxisSpacing: 12,
+        childAspectRatio: 2.2,
+        children: [
+          _indicator('Comissão recebida', cf.format(report.totalRevenue), AppColors.success),
+          _indicator('Atendimentos', '${report.totalAppointments}', AppColors.info),
+          _indicator('Comissão média', cf.format(report.averageTicket), AppColors.textPrimary),
+          _indicator('Descontos concedidos', cf.format(report.totalDiscounts), AppColors.warning),
+        ],
+      ),
       const SizedBox(height: 32),
-      _sectionTitle('Fluxo de Caixa', green),
+      _sectionTitle('Comissão por Dia', green),
       const SizedBox(height: 16),
-      Row(children: [
-        Expanded(child: _indicator('Faturamento', cf.format(statement.income), AppColors.success)),
-        const SizedBox(width: 12),
-        Expanded(child: _indicator('Despesas', cf.format(statement.expenses), AppColors.error)),
-      ]),
-      const SizedBox(height: 16),
-      Container(height: 250, padding: const EdgeInsets.all(16), decoration: _card(),
-        child: Column(children: [
-          Expanded(child: CashFlowBarChart(data: statement.cashFlow, incomeColor: AppColors.success, expenseColor: AppColors.error)),
-          const SizedBox(height: 8),
-          ChartLegend(items: [LegendItem('Entradas', AppColors.success), LegendItem('Saídas', AppColors.error)]),
-        ]),
+      Container(
+        height: 220,
+        padding: const EdgeInsets.all(16),
+        decoration: _card(),
+        child: RevenueLineChart(data: report.revenueByDay, primaryColor: green),
       ),
     ]);
   }
